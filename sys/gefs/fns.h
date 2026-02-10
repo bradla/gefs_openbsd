@@ -1,0 +1,223 @@
+extern Gefs*	fs;
+extern int	debug;
+extern int	permissive;
+extern int	usereserve;
+extern char*	reamuser;
+extern Errctx**	errctx;
+extern Blk*	blkbuf;
+extern int	noneid;
+extern int	nogroupid;
+extern int	admid;
+extern int	fuzzonly;
+extern ulong	fuzzseed;
+extern const struct vops gefs_vops;
+
+#define	UNPACK8(p)	(((uchar*)(p))[0])
+#define	UNPACK16(p)	((((uchar*)(p))[0]<<8)|(((uchar*)(p))[1]))
+#define	UNPACK32(p)	((((uchar*)(p))[0]<<24)|(((uchar*)(p))[1]<<16)|\
+				(((uchar*)(p))[2]<<8)|(((uchar*)(p))[3]))
+#define	UNPACK64(p)	(((u64int)(((uchar*)(p))[0])<<56)|((u64int)(((uchar*)(p))[1])<<48)|\
+			((u64int)(((uchar*)(p))[2])<<40)|((u64int)(((uchar*)(p))[3])<<32)|\
+			((u64int)(((uchar*)(p))[4])<<24)|((u64int)(((uchar*)(p))[5])<<16)|\
+			((u64int)(((uchar*)(p))[6])<<8)|((u64int)(((uchar*)(p))[7])))
+
+#define	PACK8(p,v)	do{(p)[0]=(v);}while(0)
+#define	PACK16(p,v)	do{(p)[0]=(v)>>8;(p)[1]=(v);}while(0)
+#define	PACK32(p,v)	do{(p)[0]=(v)>>24;(p)[1]=(v)>>16;(p)[2]=(v)>>8;(p)[3]=(v);}while(0)
+#define	PACK64(p,v)	do{(p)[0]=(v)>>56;(p)[1]=(v)>>48;(p)[2]=(v)>>40;(p)[3]=(v)>>32;\
+			   (p)[4]=(v)>>24;(p)[5]=(v)>>16;(p)[6]=(v)>>8;(p)[7]=(v);}while(0)
+
+#define	emalloc(sz, zero)	malloc((sz), M_TEMP, M_WAITOK | ((zero) ? M_ZERO : 0))
+
+Blk*	gefs_newdblk(Tree*, vlong, int);
+Blk*	gefs_newblk(Tree*, int);
+Blk*	gefs_dupblk(Tree*, Blk*);
+Blk*	gefs_getroot(Tree*, int*);
+Blk*	gefs_getblk(Bptr, int);
+Blk*	gefs_holdblk(Blk*);
+void	gefs_dropblk(Blk*);
+
+#define newblk		gefs_newblk
+#define newdblk		gefs_newdblk
+#define dupblk		gefs_dupblk
+#define getroot		gefs_getroot
+#define getblk		gefs_getblk
+#define holdblk		gefs_holdblk
+#define dropblk		gefs_dropblk
+#define loadarena	gefs_loadarena
+
+void	lrutop(Blk*);
+void	lrubot(Blk*);
+
+void	qinit(Syncq*);
+void	qput(Syncq*, Qent);
+
+Arena*	getarena(vlong);
+void	syncblk(Blk*);
+void	enqueue(Blk*);
+void	epochstart(int);
+void	epochend(int);
+void	epochwait(void);
+void	epochclean(void);
+void	limbo(int op, Limbo*);
+void	freeblk(Tree*, Blk*);
+void	freebp(Tree*, Bptr);
+int	logbarrier(Arena *, vlong);
+void	killblk(Tree*, Bptr);
+ushort	blkfill(Blk*);
+uvlong	gefs_blkhash(Blk*);
+uvlong	gefs_bufhash(void*, size_t);
+u32int	gefs_ihash(uvlong);
+void	gefs_finalize(Blk*);
+
+Mount*	getmount(char*);
+void	clunkmount(Mount*);
+Dent*	getdent(Mount*, vlong, Xdir*);
+void	clunkdent(Mount*, Dent*);
+
+Tree*	updatesnap(Tree*, char*, int);
+void	tagsnap(Tree*, char*, int);
+void	delsnap(Tree*, vlong, char*);
+void	freedl(Dlist*, int);
+Tree*	gefs_opensnap(char*, int*);
+void	gefs_closesnap(Tree*);
+void	reamfs(char*);
+void	growfs(char*);
+int	loadarena(Arena*, Bptr);
+void	loadfs(char*);
+void	loadlog(Arena*, Bptr);
+void	flushlog(Arena*);
+int	scandead(Dlist*, int, void(*)(Bptr, void*), void*);
+int	endfs(void);
+void	compresslog(Arena*);
+void	dlsync(void);
+void	setval(Blk*, Kvp*);
+
+Conn*	newconn(int, int, int);
+void	putconn(Conn*);
+
+void	btupsert(Tree*, Msg*, int);
+int	btlookup(Tree*, Key*, Kvp*, char*, int);
+void	btnewscan(Scan*, char*, int);
+int	btenter(Tree*, Scan*);
+int	btnext(Scan*, Kvp*);
+void	btexit(Scan*);
+
+int	gefs_checkflag(Blk *b, int, int);
+void	gefs_setflag(Blk *b, int, int);
+
+char*	estrdup(char*);
+
+int	keycmp(Key *, Key *);
+void	cpkey(Key*, Key*, char*, int);
+void	cpkvp(Kvp*, Kvp*, char*, int);
+
+/* for dumping */
+void	getval(Blk*, int, Kvp*);
+void	getmsg(Blk*, int, Msg*);
+Bptr	getptr(Kvp*, int*);
+
+void	initshow(void);
+void	gefs_dump_bptr(Bptr);
+void	gefs_dump_msg(Msg*, int);
+void	gefs_dump_kvp(Kvp*, int);
+void	gefs_dump_key(Key*);
+void	gefs_dump_arange(Arange*);
+void	gefs_dump_qid(Qid);
+void	gefs_dump_blk(Blk*, char*, int);
+void	gefs_dump_bp(Bptr, int);
+void	gefs_dump_treeroot(Tree*);
+int	checkfs(int);
+
+
+#define dprint(...) \
+		if(debug) printf(__VA_ARGS__)
+
+#define fatal(...) \
+	do { printf(__VA_ARGS__); panic("gefs fatal"); } while(0)
+
+#define tracex(msg, bp, v0, v1)	do {} while(0)
+#define traceb(msg, bp)		do {} while(0)
+#define tracev(msg, v0)		do {} while(0)
+#define tracem(msg)		do {} while(0)
+
+#define bassert(b, cond)	assert(cond)
+
+label_t*	_waserror(void);
+_Noreturn void	error(char*, ...);
+_Noreturn void	broke(char*, ...);
+_Noreturn void	nexterror(void);
+#define waserror()	(setjmp(_waserror()))
+#define errmsg()	((*errctx)->err)
+#define	poperror()	assert((*errctx)->nerrlab-- > 0)
+#define estacksz()	((*errctx)->nerrlab)
+void	writetrace(void*, vlong);
+void	_trace(char*, Bptr, vlong, vlong);
+char*	packstr(char*, char*, char*);
+
+void	dir2kv(vlong, Xdir*, Kvp*, char*, int);
+void	dir2statbuf(Xdir*, struct vattr*);
+void	dlist2kv(Dlist*, Kvp*, char*, int);
+void	lbl2kv(char*, vlong, uint, Kvp*, char*, int);
+void	link2kv(vlong, vlong, Kvp*, char*, int);
+void	retag2kv(vlong, vlong, int, int, Kvp*, char*, int);
+void	tree2kv(Tree*, Kvp*, char*, int);
+
+void	kv2dir(Kvp*, Xdir*);
+void	kv2dlist(Kvp*, Dlist*);
+void	kv2link(Kvp*, vlong*, vlong*);
+void	kv2qid(Kvp*, Qid*);
+void	kv2statbuf(Kvp*, struct vattr*);
+int	kv2dirent(Kvp*, char*, int);
+
+char*	packarena(char*, int, Arena*);
+char*	packbp(char*, int, Bptr*);
+char*	packdkey(char*, int, vlong, char*);
+char*	packdval(char*, int, Xdir*);
+char*	packlbl(char*, int, char*);
+char*	packsnap(char*, int, vlong);
+char*	packsuper(char*, int, vlong);
+char*	packtree(char*, int, Tree*);
+char*	packsb(char*, int, Gefs*);
+
+char*	unpackarena(Arena*, char*, int);
+Bptr	unpackbp(char*, int);
+char*	unpackdkey(char*, int, vlong*);
+Tree*	unpacktree(Tree*, char*, int);
+int	gefs_unpacksb(Gefs*, char*, int);
+char*	unpackstr(char*, char*, char**);
+
+Chan*	mkchan(int);
+void*	chrecv(Chan*);
+void	chsend(Chan*, void*);
+int	chsendnb(Chan*, void*, int);
+void	runfs(int, void*);
+void	runmutate(int, void*);
+void	runread(int, void*);
+void	runcons(int, void*);
+void	runtasks(int, void*);
+void	runsync(int, void*);
+void	runsweep(int, void*);
+void	runsnap(int, void*);
+
+/* fuzzing and testing */
+void	fzinit(void);
+void	fzwrite(int, void*);
+void	fzscan(int, void*);
+
+/* vnops */
+int	gefs_allocvp(struct mount*, struct vnode**, vlong);
+
+/* Plan 9 compatibility */
+#define lock(lk)	rw_enter_write(lk)
+#define unlock(lk)	rw_exit_write(lk)
+#define canqlock(lk)	(rw_enter(lk, RW_WRITE | RW_NOSLEEP) == 0)
+#define qlock(lk)	rw_enter_write(lk)
+#define qunlock(lk)	rw_exit_write(lk)
+#define aincl(p, v)	atomic_add_int_nv((p), (v))
+#define aswapl(p, v)	atomic_swap_uint((p), (v))
+#define aswapp(p, v)	atomic_swap_ptr((p), (v))
+#define agetl(p)	atomic_load_int(p)
+#define agetv(p)	((vlong)atomic_load_long((void*)p))
+#define agetp(p)	(*(p))
+

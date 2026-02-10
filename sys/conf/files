@@ -842,6 +842,18 @@ file tmpfs/tmpfs_vfsops.c		tmpfs
 file tmpfs/tmpfs_vnops.c		tmpfs
 file tmpfs/tmpfs_specops.c		tmpfs
 file tmpfs/tmpfs_fifoops.c		tmpfs & fifo
+file gefs/avl.c				gefs
+file gefs/blk.c				gefs
+file gefs/cache.c			gefs
+file gefs/dump.c			gefs
+file gefs/error.c			gefs
+file gefs/hash.c			gefs
+file gefs/load.c			gefs
+file gefs/pack.c			gefs
+file gefs/snap.c			gefs
+file gefs/tree.c			gefs
+file gefs/util.c			gefs
+file gefs/vnops.c			gefs
 file net/art.c
 file net/bpf.c				bpfilter		needs-count
 file net/bpf_filter.c			bpfilter
