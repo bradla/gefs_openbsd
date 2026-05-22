@@ -271,8 +271,8 @@ gefs_dump_qid(Qid q)
 	printf("(%llx %lu %d)", q.path, q.vers, q.type);
 }
 
-static void
-rshowblk(Blk *b, int indent, int recurse)
+void
+gefs_rshowblk(Blk *b, int indent, int recurse)
 {
 	Blk *c;
 	int i;
@@ -308,7 +308,7 @@ rshowblk(Blk *b, int indent, int recurse)
 				bp = unpackbp(kv.v.v, kv.v.nv);
 				c = getblk(bp, 0);
 				if(recurse)
-					rshowblk(c, indent + 1, 1);
+					gefs_rshowblk(c, indent + 1, 1);
 				dropblk(c);
 			}else{
 				printf("%.*s[%03d]|", 4*indent, spc, i);
@@ -343,7 +343,7 @@ void
 gefs_dump_blk(Blk *b, char *m, int recurse)
 {
 	printf("=== %s\n", m);
-	rshowblk(b, 0, recurse);
+	gefs_rshowblk(b, 0, recurse);
 }
 
 void
@@ -352,7 +352,7 @@ gefs_dump_bp(Bptr bp, int recurse)
 	Blk *b;
 
 	b = getblk(bp, GBnochk);
-	rshowblk(b, 0, recurse);
+	gefs_rshowblk(b, 0, recurse);
 	dropblk(b);
 }
 

@@ -30,11 +30,8 @@ unpackstr(char *p, char *e, char **s)
 
 /* Terminated so we can use them directly in C */
 char*
-packstr(char *p, char *e, char *s)
+packstr(char *p, char *e, char *s, int n)
 {
-	int n;
-
-	n = strlen(s);
 	assert(e - p >= n+3);
 	PACK16(p, n);		p += 2;
 	memmove(p, s, n);	p += n;
@@ -47,7 +44,7 @@ dir2kv(vlong up, Xdir *d, Kvp *kv, char *buf, int nbuf)
 {
 	char *ek, *ev, *eb;
 
-	ek = packdkey(buf, nbuf, up, d->name);
+	ek = packdkey(buf, nbuf, up, d->name, strlen(d->name));
 	kv->k.k = buf;
 	kv->k.nk = ek - buf;
 	eb = buf + nbuf;
@@ -57,7 +54,7 @@ dir2kv(vlong up, Xdir *d, Kvp *kv, char *buf, int nbuf)
 }
 
 char*
-packdkey(char *p, int sz, vlong up, char *name)
+packdkey(char *p, int sz, vlong up, char *name, int nname)
 {
 	char *ep;
 
@@ -65,7 +62,7 @@ packdkey(char *p, int sz, vlong up, char *name)
 	PACK8(p, Kent);	p += 1;
 	PACK64(p, up);	p += 8;
 	if(name != nil)
-		p = packstr(p, ep, name);
+		p = packstr(p, ep, name, nname);
 	return p;
 }
 

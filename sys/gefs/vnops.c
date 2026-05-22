@@ -15,12 +15,140 @@
 #include "dat.h"
 #include "fns.h"
 
-static const char zeroblock[Blksz];
+const char zeroblock[Blksz];
 
 const struct vops gefs_vops;
 
-static Fid*
-dupfid(Fid *f)
+Dent*
+getdent(Mount *mnt, vlong pqid, Xdir *d)
+{
+	Dent *de;
+	char *e;
+	u32int h;
+
+	h = gefs_ihash(d->qid.path) % Ndtab;
+	rw_enter(&mnt->dtablk, RW_WRITE);
+	for(de = mnt->dtab[h]; de != nil; de = de->next){
+		if(de->d.qid.path == d->qid.path){
+			atomic_inc_int(&de->ref);
+			goto Out;
+		}
+	}
+	de = malloc(sizeof(Dent), M_TEMP, M_NOWAIT | M_ZERO);
+	if(de == nil){
+		rw_exit(&mnt->dtablk);
+		return nil;
+	}
+	de->d = *d;
+	de->ref = 1;
+	de->up = pqid;
+	e = packdkey(de->buf, sizeof(de->buf), pqid, d->name, strlen(d->name));
+	de->k.k = de->buf;
+	de->k.nk = e - de->buf;
+	de->d.name = de->buf + 11;
+	de->next = mnt->dtab[h];
+	rw_init(&de->lk, IPL_NONE);
+	mnt->dtab[h] = de;
+Out:
+	rw_exit(&mnt->dtablk);
+	return de;
+}
+
+void
+clunkdent(Mount *mnt, Dent *de)
+{
+	Dent *e, **pe;
+	u32int h;
+
+	if(de == nil)
+		return;
+	h = gefs_ihash(de->d.qid.path) % Ndtab;
+	rw_enter(&mnt->dtablk, RW_WRITE);
+	if(atomic_dec_int_nv(&de->ref) != 0){
+		rw_exit(&mnt->dtablk);
+		return;
+	}
+	pe = &mnt->dtab[h];
+	for(e = mnt->dtab[h]; e != nil; e = e->next){
+		if(e == de){
+			*pe = e->next;
+			break;
+		}
+		pe = &e->next;
+	}
+	rw_exit(&mnt->dtablk);
+	free(de, M_TEMP, sizeof(Dent));
+}
+
+Mount*
+gefs_getmount(char *name)
+{
+	Mount *mnt, *hd;
+	Tree *t;
+	int flg;
+
+	if(strcmp(name, "dump") == 0){
+		aincl(&fs->snapmnt->ref, 1);
+		return fs->snapmnt;
+	}
+
+	rw_enter(&fs->mountlk, RW_WRITE);
+	hd = agetp(&fs->mounts);
+	for(mnt = hd; mnt != nil; mnt = mnt->next){
+		if(strcmp(name, mnt->name) == 0){
+			aincl(&mnt->ref, 1);
+			rw_exit(&fs->mountlk);
+			return mnt;
+		}
+	}
+	if((mnt = malloc(sizeof(*mnt), M_TEMP, M_WAITOK|M_ZERO)) == NULL){
+		rw_exit(&fs->mountlk);
+		return NULL;
+	}
+	aswapl(&mnt->ref, 1);
+	snprintf(mnt->name, sizeof(mnt->name), "%s", name);
+	if((t = gefs_opensnap(name, &flg)) == nil){
+		rw_exit(&fs->mountlk);
+		free(mnt, M_TEMP, sizeof(*mnt));
+		return NULL;
+	}
+	mnt->flag = flg;
+	aswapp(&mnt->root, t);
+	mnt->next = hd;
+//	loadautos(mnt);
+
+	aswapp(&fs->mounts, mnt);
+	rw_exit(&fs->mountlk);
+	return mnt;
+}
+
+void
+gefs_clunkmount(Mount *mnt)
+{
+	Mount *p, **pp;
+
+	if(mnt == nil)
+		return;
+	qlock(&fs->mountlk);
+	if(aincl(&mnt->ref, -1) == 0){
+		pp = nil;
+		for(p = agetp(&fs->mounts); p != nil; p = p->next){
+			if(p == mnt)
+				break;
+			pp = &p->next;
+		}
+		assert(p != nil);
+		if(pp == nil)
+			aswapp(&fs->mounts, p->next);
+		else
+			*pp = p->next;
+		gefs_limbo(DFmnt, (Limbo*)p);
+	}
+	qunlock(&fs->mountlk);
+}
+
+Fid*
+gefs_dupfid(Fid *f)
 {
 	Fid *n;
 
@@ -32,6 +160,7 @@ dupfid(Fid *f)
 	aswapl(&n->ref, 2); /* one for dup, one for clunk */
 	n->mode = -1;
 	n->next = nil;
+	n->scan = nil;
 	if(n->mnt != nil)
 		aincl(&n->mnt->ref, 1);
 	aincl(&n->dent->ref, 1);
@@ -39,23 +168,25 @@ dupfid(Fid *f)
 	return n;
 }
 
-static void
+void
 putfid(Fid *f)
 {
 	if(aincl(&f->ref, -1) != 0)
 		return;
 	clunkdent(f->mnt, f->dent);
 	clunkdent(f->mnt, f->dir);
-	clunkmount(f->mnt);
+	gefs_clunkmount(f->mnt);
+	if(f->scan != NULL)
+		free(f->scan, M_TEMP, sizeof(Scan));
 	free(f, M_TEMP, sizeof(Fid));
 }
 
-static void
-dkey(Key *k, vlong up, char *name, char *buf, int nbuf)
+void
+dkey(Key *k, vlong up, char *name, int nname, char *buf, int nbuf)
 {
 	char *p;
 
-	p = packdkey(buf, nbuf, up, name);
+	p = packdkey(buf, nbuf, up, name, nname);
 	k->k = buf;
 	k->nk = p - buf;
 }
@@ -70,7 +201,7 @@ gefs_findparent(Tree *t, vlong up, vlong *qpath, char **name, char *buf, int nbu
 	p = packsuper(kbuf, sizeof(kbuf), up);
 	k.k = kbuf;
 	k.nk = p - kbuf;
-	if(!btlookup(t, &k, &kv, buf, nbuf))
+	if(btlookup(t, &k, &kv, buf, nbuf) != 0)
 		error(Esrch);
 	*name = unpackdkey(kv.v.v, kv.v.nv, qpath);
 	return 1;
@@ -79,11 +210,13 @@ gefs_findparent(Tree *t, vlong up, vlong *qpath, char **name, char *buf, int nbu
 int
 gefs_lookup(void *v)
 {
-	struct vop_lookup_args *ap = v;
-	struct componentname *cnp = ap->a_cnp;
 	char kbuf[Maxent], kvbuf[Kvmax], *name;
-	int duid, dgid, dmode;
-	vlong up, upup, prev;
+	struct vop_lookup_args *ap = v;
+	struct vnode *dvp = ap->a_dvp;
+	struct vnode **vpp = ap->a_vpp;
+	struct componentname *cnp = ap->a_cnp;
+	int duid, dgid, dmode, nname;
+	vlong qpath, up, upup;
 	Dent *dent, *dir;
 	Fid *o, *f;
 	Mount *mnt;
@@ -94,13 +227,14 @@ gefs_lookup(void *v)
 	Key k;
 	int e;
 
-	printf("gefs_lookup\n");
-	o = ap->a_dvp->v_data;
+	e = ENOENT;
+	*vpp = NULL;
+	o = dvp->v_data;
 	rw_enter(&o->lk, RW_READ);
 	t = agetp(&o->mnt->root);
 	mnt = o->mnt;
 	up = o->pqpath;
-	prev = o->qpath;
+	qpath = o->qpath;
 	rw_enter(&o->dent->lk, RW_READ);
 	d = o->dent->d;
 	rw_exit(&o->dent->lk);
@@ -108,10 +242,33 @@ gefs_lookup(void *v)
 	dgid = d.gid;
 	dmode = d.mode;
 	name = cnp->cn_nameptr;
-	if(strlen(name) > Maxname)
-		error(Elength);
+	nname = cnp->cn_namelen;
+	printf("gefs_lookup %.*s\n", nname, name);
+	if(nname > Maxname){
+		e = ENAMETOOLONG;
+		goto Out;
+	}
+	if((e = cache_lookup(dvp, vpp, cnp)) != -1)
+		goto Out;
+
 //	if(fsaccess(o, d.mode, d.uid, d.gid, DMEXEC) != 0)
 //		break;
+	if(d.qid.path == Qdump){
+//		if((mnt = gefs_getmount(name)) == NULL)
+//			goto Out;
+//		name = "";
+//		qpath = -1ULL;
+//		t = agetp(&mnt->root);
+		e = EOPNOTSUPP;
+assert((e == 0 || *vpp == nil) && "notsupport");
+		goto Out;
+	}else if(nname == 1 && name[0] == '.'){
+		*ap->a_vpp = ap->a_dvp;
+		vref(ap->a_dvp);
+		e = 0;
+assert((e == 0 || *vpp == nil) && "dot");
+		goto Out;
+	}
 	if(cnp->cn_flags & ISDOTDOT){
 //		if(up == -1 && o->fromdump){
 //			mnt = fs->snapmnt;
@@ -121,53 +278,52 @@ gefs_lookup(void *v)
 //			r.wqid[i] = d.qid;
 //			continue;
 //		}
-		gefs_findparent(t, up, &prev, &name, kbuf, sizeof(kbuf));
-	}else if(d.qid.path == Qdump){
-		mnt = getmount(name);	/* mnt leaked on error() */
-		name = "";
-		prev = -1ULL;
-		t = agetp(&mnt->root);
-	}else if(strcmp(name, ".") == 0){
-		vref(ap->a_dvp);
-		*ap->a_vpp = ap->a_dvp;
-		goto Out;
+		gefs_findparent(t, up, &qpath, &name, kbuf, sizeof(kbuf));
 	}else{
-		up = prev;
 		duid = d.uid;
 		dgid = d.gid;
 		dmode = d.mode;
-		dkey(&k, prev, name, kbuf, sizeof(kbuf));
-		if(!btlookup(t, &k, &kv, kvbuf, sizeof(kvbuf))){
-			e = ENOENT;
-			goto Out;
-		}
-		kv2dir(&kv, &d);
-		prev = d.qid.path;
+		dkey(&k, qpath, name, nname, kbuf, sizeof(kbuf));
 	}
+	if(btlookup(t, &k, &kv, kvbuf, sizeof(kvbuf)) != 0){
+		e = ENOENT;
+assert((e == 0 || *vpp == nil) && "noent");
+		goto Out;
+	}
+	kv2dir(&kv, &d);
+	qpath = d.qid.path;
 	ao = nil;
 	if((dent = getdent(mnt, up, &d)) == NULL)
 		goto Out;
-	if((f = dupfid(o)) == nil)
-		error(Efid);
 	if(up == -1ULL){
 		/* the root contains itself, I guess */
 		dir = getdent(mnt, up, &d);
 	}else{
 		gefs_findparent(t, up, &upup, &name, kbuf, sizeof(kbuf));
-		dkey(&k, upup, name, kbuf, sizeof(kbuf));
-		if(!btlookup(t, &k, &kv, kvbuf, sizeof(kvbuf)))
+		dkey(&k, upup, name, strlen(name), kbuf, sizeof(kbuf));
+		if(btlookup(t, &k, &kv, kvbuf, sizeof(kvbuf)) != 0)
 			broke("missing parent");
 		kv2dir(&kv, &d);
-		dir = getdent(mnt, upup, &d);
+		if((dir = getdent(mnt, upup, &d)) == NULL){
+assert((e == 0 || *vpp == nil) && "getdent");
+			goto Out;
+		}
 	}
-	clunkdent(f->mnt, f->dent);
-	clunkdent(f->mnt, f->dir);
+	f = gefs_dupfid(o);
+	rw_enter(&f->lk, RW_READ);
+//	clunkdent(f->mnt, f->dent);
+//	clunkdent(f->mnt, f->dir);
+	if((e = VFS_VGET(dvp->v_mount, d.qid.path, vpp)) != 0){
+		*vpp = nil;
+assert((e == 0 || *vpp == nil) && "novnode");
+		goto Out;
+	}
 	if(mnt != f->mnt){
-		clunkmount(f->mnt);
+		gefs_clunkmount(f->mnt);
 		aincl(&mnt->ref, 1);
 		f->mnt = mnt;
 	}
-	f->qpath = d.qid.path;
+	f->qpath = qpath;
 	f->pqpath = up;
 	f->dent = dent;
 	f->dir = dir;
@@ -175,14 +331,17 @@ gefs_lookup(void *v)
 	f->dgid = dgid;
 	f->dmode = dmode;
 	rw_exit(&f->lk);
-	putfid(f);
-
-
-Out3:
-	clunkdent(mnt, dent);
+	(*vpp)->v_data = f;
+	if(dent->d.qid.type & GEFS_QTDIR)
+		(*vpp)->v_type = VDIR;
+	else
+		(*vpp)->v_type = VREG;
+	if(!(cnp->cn_flags&LOCKPARENT)||!(cnp->cn_flags&ISLASTCN))
+		VOP_UNLOCK(dvp);
+	e = 0;
 Out:
+assert((e == 0 || *vpp == nil) && "exit");
 	rw_exit(&o->lk);
-	*ap->a_vpp = NULL;
 	return e;
 }
 
@@ -214,7 +373,7 @@ gefs_open(void *v)
 	if((f->qpath & Qdump) != 0){
 		filldumpdir(&d);
 	}else{
-		if(!btlookup(t, f->dent, &kv, buf, sizeof(buf)))
+		if(btlookup(t, f->dent, &kv, buf, sizeof(buf)) != 0)
 			error(Esrch);
 		kv2dir(&kv, &d);
 	}
@@ -310,8 +469,15 @@ gefs_open(void *v)
 int
 gefs_close(void *v)
 {
-	printf("gefs_close: unimplemented\n");
-	return EOPNOTSUPP;
+	struct vop_close_args *ap = v;
+	struct vnode *vp = ap->a_vp;
+	Fid *f = vp->v_data;
+
+	if (vp->v_usecount > 1)
+		return 0;
+	putfid(f);
+	vp->v_data = NULL;
+	return 0;
 }
 
 int
@@ -364,11 +530,14 @@ gefs_getattr(void *v)
 	struct vattr *vap = ap->a_vap;
 	Fid *f = vp->v_data;
 
-	printf("gefs getattr\n");
-	rw_enter(&f->dent->lk, RW_WRITE);
+assert(rw_status(&f->lk) == 0);
+assert(rw_status(&f->dent->lk) == 0);
+	rw_enter(&f->lk, RW_READ);
+	rw_enter(&f->dent->lk, RW_READ);
 	vattr_null(vap);
 	dir2statbuf(&f->dent->d, vap);
 	rw_exit(&f->dent->lk);
+	rw_exit(&f->lk);
 	return 0;
 }
 
@@ -381,6 +550,7 @@ gefs_readb(Tree *t, Fid *f, vlong o, vlong *fop)
 	Key k;
 	Kvp kv;
 
+	printf("gefs readb\n");
 	fb = o & ~(Blksz-1);
 	*fop = o & (Blksz-1);
 
@@ -390,7 +560,7 @@ gefs_readb(Tree *t, Fid *f, vlong o, vlong *fop)
 	PACK64(k.k+1, f->qpath);
 	PACK64(k.k+9, fb);
 
-	if(!btlookup(t, &k, &kv, kvbuf, sizeof(kvbuf)))
+	if(btlookup(t, &k, &kv, kvbuf, sizeof(kvbuf)) != 0)
 		return nil;
 
 	bp = unpackbp(kv.v.v, kv.v.nv);
@@ -411,6 +581,7 @@ gefs_read(void *v)
 	Blk *b;
 	int error = 0;
 
+	printf("gefs read\n");
 	rw_enter(&f->lk, RW_READ);
 	e = f->dent;
 	rw_enter(&e->lk, RW_READ);
@@ -454,29 +625,46 @@ gefs_readdir(void *v)
 	Fid *f = vp->v_data;
 	char pfx[Dpfxsz];
 	char buf[512];
-	int ns, e = 0;
+	int ns, nd, e = 0;
 	Tree *t;
 	Scan *s;
 
 	rw_enter(&f->lk, RW_WRITE);
+	e = 0;
 	s = f->scan;
 	t = f->mnt->root;
-	if(s != nil && s->offset != 0 && s->offset != uio->uio_offset){
-		rw_exit(&f->lk);
-		return EINVAL;
-	}
-	if(s == nil || uio->uio_offset == 0){
+
+	if (uio->uio_rw != UIO_READ)
+		return (EINVAL);
+printf("%lld === %lld?\n", s?s->offset:-1, uio->uio_offset);
+//	if((s == nil && uio->uio_offset != 0) ||
+//	    (s != nil && s->offset != uio->uio_offset)){
+//		rw_exit(&f->lk);
+//		return EINVAL;
+//	}
+	if(s == nil && uio->uio_offset != 0)
+		e = EINVAL;
+	if(s != nil && uio->uio_offset != 0 && uio->uio_offset != s->offset)
+		e = EINVAL;
+	if(e != 0)
+		goto Out;
+	if(uio->uio_offset == 0){
+printf("new scan\n");
 		s = malloc(sizeof(Scan), M_TEMP, M_WAITOK | M_ZERO);
-		packdkey(pfx, sizeof(pfx), f->qpath, nil);
+		packdkey(pfx, sizeof(pfx), f->qpath, nil, 0);
 		btnewscan(s, pfx, sizeof(pfx));
 		if(f->scan != nil)
 			free(f->scan, M_TEMP, sizeof(Scan));
 		f->scan = s;
 	}
+
 	if(s->donescan){
+printf("done\n");
+		*ap->a_eofflag = 1;
 		goto Out;
 	}
 	if(s->overflow){
+printf("overflow\n");
 		ns = kv2dirent(&s->kv, buf, sizeof(buf));
 		if(ns <= 0 || ns > uio->uio_resid)
 			goto Out;
@@ -486,25 +674,31 @@ gefs_readdir(void *v)
 		s->overflow = 0;
 	}
 	if((e = btenter(t, s)) != 0){
+printf("bad btenter\n");
 		goto Out;
 	}
 	while(uio->uio_resid > 0){
 		ns = btnext(s, &s->kv);
 		if(ns < 0){
+printf("btnext\n");
 			e = ENOMEM;
 			break;
 		}
 		if(ns == 0){
+			*ap->a_eofflag = 1;
 			break;
-}
-		ns = kv2dirent(&s->kv, buf, sizeof(buf));
-		if(ns <= 0 || ns > uio->uio_resid){
+		}
+		nd = kv2dirent(&s->kv, buf, sizeof(buf));
+		if(nd <= 0 || nd > uio->uio_resid){
+printf("overflow\n");
 			s->overflow = 1;
 			break;
 		}
-		e = uiomove(buf, ns, uio);
-		if(e)
+		e = uiomove(buf, nd, uio);
+		if(e){
+printf("move %d\n", e);
 			break;
+}
 	}
 	btexit(s);
 	s->offset = uio->uio_offset;
@@ -533,6 +727,8 @@ gefs_reclaim(void *v)
 		clunkdent(f->mnt, f->dent);
 		if(f->dir != f->dent)
 			clunkdent(f->mnt, f->dir);
+		if(f->scan != nil)
+			free(f->scan, M_TEMP, sizeof(Scan));
 		free(f, M_TEMP, sizeof(Fid));
 	}
 	vp->v_data = NULL;

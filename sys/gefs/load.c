@@ -85,108 +85,6 @@ gefs_loadarena(Arena *a, Bptr hd)
 	return 0;
 }
 
-Dent*
-getdent(Mount *mnt, vlong pqid, Xdir *d)
-{
-	Dent *de;
-	char *e;
-	u32int h;
-
-	h = gefs_ihash(d->qid.path) % Ndtab;
-	rw_enter(&mnt->dtablk, RW_WRITE);
-	for(de = mnt->dtab[h]; de != nil; de = de->next){
-		if(de->d.qid.path == d->qid.path){
-			atomic_inc_int(&de->ref);
-			goto Out;
-		}
-	}
-	de = malloc(sizeof(Dent), M_TEMP, M_NOWAIT | M_ZERO);
-	if(de == nil){
-		rw_exit(&mnt->dtablk);
-		return nil;
-	}
-	de->d = *d;
-	de->ref = 1;
-	de->up = pqid;
-	e = packdkey(de->buf, sizeof(de->buf), pqid, d->name);
-	de->k.k = de->buf;
-	de->k.nk = e - de->buf;
-	de->d.name = de->buf + 11;
-	de->next = mnt->dtab[h];
-	mnt->dtab[h] = de;
-Out:
-	rw_exit(&mnt->dtablk);
-	return de;
-}
-
-void
-clunkdent(Mount *mnt, Dent *de)
-{
-	Dent *e, **pe;
-	u32int h;
-
-	if(de == nil)
-		return;
-	h = gefs_ihash(de->d.qid.path) % Ndtab;
-	rw_enter(&mnt->dtablk, RW_WRITE);
-	if(atomic_dec_int_nv(&de->ref) != 0){
-		rw_exit(&mnt->dtablk);
-		return;
-	}
-	pe = &mnt->dtab[h];
-	for(e = mnt->dtab[h]; e != nil; e = e->next){
-		if(e == de){
-			*pe = e->next;
-			break;
-		}
-		pe = &e->next;
-	}
-	rw_exit(&mnt->dtablk);
-	free(de, M_TEMP, sizeof(Dent));
-}
-
-Mount*
-gefs_getmount(char *name)
-{
-	Mount *mnt, *hd;
-	Tree *t;
-	int flg;
-
-	if(strcmp(name, "dump") == 0){
-		aincl(&fs->snapmnt->ref, 1);
-		return fs->snapmnt;
-	}
-
-	rw_enter(&fs->mountlk, RW_WRITE);
-	hd = agetp(&fs->mounts);
-	for(mnt = hd; mnt != nil; mnt = mnt->next){
-		if(strcmp(name, mnt->name) == 0){
-			aincl(&mnt->ref, 1);
-			rw_exit(&fs->mountlk);
-			return mnt;
-		}
-	}
-	if((mnt = malloc(sizeof(*mnt), M_TEMP, M_WAITOK|M_ZERO)) == NULL){
-		rw_exit(&fs->mountlk);
-		return NULL;
-	}
-	aswapl(&mnt->ref, 1);
-	snprintf(mnt->name, sizeof(mnt->name), "%s", name);
-	if((t = gefs_opensnap(name, &flg)) == nil){
-		rw_exit(&fs->mountlk);
-		free(mnt, M_TEMP, sizeof(*mnt));
-		return NULL;
-	}
-	mnt->flag = flg;
-	aswapp(&mnt->root, t);
-	mnt->next = hd;
-//	loadautos(mnt);
-
-	aswapp(&fs->mounts, mnt);
-	rw_exit(&fs->mountlk);
-	return mnt;
-}
-
 int
 gefs_attach(struct mount *mp, char *aname, struct vnode **vpp)
 {
@@ -219,7 +117,7 @@ gefs_attach(struct mount *mp, char *aname, struct vnode **vpp)
 			vput(vp);
 			return ENOENT;
 		}
-		p = packdkey(dbuf, sizeof(dbuf), -1ULL, "");
+		p = packdkey(dbuf, sizeof(dbuf), -1ULL, "", 0);
 		dk.k = dbuf;
 		dk.nk = p - dbuf;
 		if((e = btlookup(t, &dk, &kv, kvbuf, sizeof(kvbuf))) != 0){
@@ -459,6 +357,18 @@ gefs_start(struct mount *mp, int flags, struct proc *p)
 	return 0;
 }
 
+int
+gefs_vget(struct mount *mp, ino_t ino, struct vnode **vpp)
+{
+	int e;
+
+	if ((e = getnewvnode(VT_UFS, mp, &gefs_vops, vpp)) != 0) {
+		*vpp = NULL;
+		return e;
+	}
+	return 0;
+}
+
 const struct vfsops gefs_vfsops = {
 	.vfs_mount	= gefs_mount,
 	.vfs_start	= gefs_start,
@@ -467,7 +377,7 @@ const struct vfsops gefs_vfsops = {
 	.vfs_quotactl	= NULL,
 	.vfs_statfs	= gefs_statfs,
 	.vfs_sync	= gefs_sync,
-	.vfs_vget	= NULL,
+	.vfs_vget	= gefs_vget,
 	.vfs_fhtovp	= NULL,
 	.vfs_vptofh	= NULL,
 	.vfs_init	= NULL,

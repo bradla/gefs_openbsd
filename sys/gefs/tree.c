@@ -1401,8 +1401,10 @@ btlookup(Tree *t, Key *k, Kvp *r, char *buf, int nbuf)
 	ok = 0;
 	p[0] = holdblk(b);
 	for(i = 1; i < h; i++){
-		if(blksearch(p[i-1], k, r, &same) == -1)
+		if(blksearch(p[i-1], k, r, &same) == -1){
+printf("blksearch not found\n");
 			break;
+}
 		bp = unpackbp(r->v.v, r->v.nv);
 		p[i] = getblk(bp, 0);
 	}

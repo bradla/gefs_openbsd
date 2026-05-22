@@ -59,7 +59,7 @@ void	epochstart(int);
 void	epochend(int);
 void	epochwait(void);
 void	epochclean(void);
-void	limbo(int op, Limbo*);
+void	gefs_limbo(int op, Limbo*);
 void	freeblk(Tree*, Blk*);
 void	freebp(Tree*, Bptr);
 int	logbarrier(Arena *, vlong);
@@ -70,8 +70,8 @@ uvlong	gefs_bufhash(void*, size_t);
 u32int	gefs_ihash(uvlong);
 void	gefs_finalize(Blk*);
 
-Mount*	getmount(char*);
-void	clunkmount(Mount*);
+Mount*	gefs_getmount(char*);
+void	gefs_clunkmount(Mount*);
 Dent*	getdent(Mount*, vlong, Xdir*);
 void	clunkdent(Mount*, Dent*);
 
@@ -153,7 +153,7 @@ _Noreturn void	nexterror(void);
 #define estacksz()	((*errctx)->nerrlab)
 void	writetrace(void*, vlong);
 void	_trace(char*, Bptr, vlong, vlong);
-char*	packstr(char*, char*, char*);
+char*	packstr(char*, char*, char*, int);
 
 void	dir2kv(vlong, Xdir*, Kvp*, char*, int);
 void	dir2statbuf(Xdir*, struct vattr*);
@@ -172,7 +172,7 @@ int	kv2dirent(Kvp*, char*, int);
 
 char*	packarena(char*, int, Arena*);
 char*	packbp(char*, int, Bptr*);
-char*	packdkey(char*, int, vlong, char*);
+char*	packdkey(char*, int, vlong, char*, int);
 char*	packdval(char*, int, Xdir*);
 char*	packlbl(char*, int, char*);
 char*	packsnap(char*, int, vlong);
@@ -220,4 +220,5 @@ int	gefs_allocvp(struct mount*, struct vnode**, vlong);
 #define agetl(p)	atomic_load_int(p)
 #define agetv(p)	((vlong)atomic_load_long((void*)p))
 #define agetp(p)	(*(p))
-
+#define acasp(p, o, n)	atomic_cas_ptr(p, o, n)
+#define acasl(p, o, n)	atomic_cas_uint(p, o, n)
