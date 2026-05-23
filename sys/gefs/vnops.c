@@ -260,13 +260,11 @@ gefs_lookup(void *v)
 //		qpath = -1ULL;
 //		t = agetp(&mnt->root);
 		e = EOPNOTSUPP;
-assert((e == 0 || *vpp == nil) && "notsupport");
 		goto Out;
 	}else if(nname == 1 && name[0] == '.'){
 		*ap->a_vpp = ap->a_dvp;
 		vref(ap->a_dvp);
 		e = 0;
-assert((e == 0 || *vpp == nil) && "dot");
 		goto Out;
 	}
 	if(cnp->cn_flags & ISDOTDOT){
@@ -288,7 +286,6 @@ assert((e == 0 || *vpp == nil) && "dot");
 	}
 	if(btlookup(t, &k, &kv, kvbuf, sizeof(kvbuf)) != 0){
 		e = ENOENT;
-assert((e == 0 || *vpp == nil) && "noent");
 		goto Out;
 	}
 	kv2dir(&kv, &d);
@@ -306,7 +303,6 @@ assert((e == 0 || *vpp == nil) && "noent");
 			broke("missing parent");
 		kv2dir(&kv, &d);
 		if((dir = getdent(mnt, upup, &d)) == NULL){
-assert((e == 0 || *vpp == nil) && "getdent");
 			goto Out;
 		}
 	}
@@ -316,7 +312,6 @@ assert((e == 0 || *vpp == nil) && "getdent");
 //	clunkdent(f->mnt, f->dir);
 	if((e = VFS_VGET(dvp->v_mount, d.qid.path, vpp)) != 0){
 		*vpp = nil;
-assert((e == 0 || *vpp == nil) && "novnode");
 		goto Out;
 	}
 	if(mnt != f->mnt){
@@ -341,7 +336,6 @@ assert((e == 0 || *vpp == nil) && "novnode");
 		VOP_UNLOCK(dvp);
 	e = 0;
 Out:
-assert((e == 0 || *vpp == nil) && "exit");
 	rw_exit(&o->lk);
 	return e;
 }
