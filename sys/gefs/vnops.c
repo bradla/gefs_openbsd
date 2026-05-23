@@ -279,6 +279,7 @@ assert((e == 0 || *vpp == nil) && "dot");
 //			continue;
 //		}
 		gefs_findparent(t, up, &qpath, &name, kbuf, sizeof(kbuf));
+		dkey(&k, qpath, name, strlen(name), kbuf, sizeof(kbuf));
 	}else{
 		duid = d.uid;
 		dgid = d.gid;
@@ -530,8 +531,6 @@ gefs_getattr(void *v)
 	struct vattr *vap = ap->a_vap;
 	Fid *f = vp->v_data;
 
-assert(rw_status(&f->lk) == 0);
-assert(rw_status(&f->dent->lk) == 0);
 	rw_enter(&f->lk, RW_READ);
 	rw_enter(&f->dent->lk, RW_READ);
 	vattr_null(vap);
@@ -636,12 +635,6 @@ gefs_readdir(void *v)
 
 	if (uio->uio_rw != UIO_READ)
 		return (EINVAL);
-printf("%lld === %lld?\n", s?s->offset:-1, uio->uio_offset);
-//	if((s == nil && uio->uio_offset != 0) ||
-//	    (s != nil && s->offset != uio->uio_offset)){
-//		rw_exit(&f->lk);
-//		return EINVAL;
-//	}
 	if(s == nil && uio->uio_offset != 0)
 		e = EINVAL;
 	if(s != nil && uio->uio_offset != 0 && uio->uio_offset != s->offset)
@@ -649,7 +642,6 @@ printf("%lld === %lld?\n", s?s->offset:-1, uio->uio_offset);
 	if(e != 0)
 		goto Out;
 	if(uio->uio_offset == 0){
-printf("new scan\n");
 		s = malloc(sizeof(Scan), M_TEMP, M_WAITOK | M_ZERO);
 		packdkey(pfx, sizeof(pfx), f->qpath, nil, 0);
 		btnewscan(s, pfx, sizeof(pfx));
@@ -659,12 +651,10 @@ printf("new scan\n");
 	}
 
 	if(s->donescan){
-printf("done\n");
 		*ap->a_eofflag = 1;
 		goto Out;
 	}
 	if(s->overflow){
-printf("overflow\n");
 		ns = kv2dirent(&s->kv, buf, sizeof(buf));
 		if(ns <= 0 || ns > uio->uio_resid)
 			goto Out;
@@ -673,14 +663,11 @@ printf("overflow\n");
 			goto Out;
 		s->overflow = 0;
 	}
-	if((e = btenter(t, s)) != 0){
-printf("bad btenter\n");
+	if((e = btenter(t, s)) != 0)
 		goto Out;
-	}
 	while(uio->uio_resid > 0){
 		ns = btnext(s, &s->kv);
 		if(ns < 0){
-printf("btnext\n");
 			e = ENOMEM;
 			break;
 		}
@@ -690,15 +677,12 @@ printf("btnext\n");
 		}
 		nd = kv2dirent(&s->kv, buf, sizeof(buf));
 		if(nd <= 0 || nd > uio->uio_resid){
-printf("overflow\n");
 			s->overflow = 1;
 			break;
 		}
 		e = uiomove(buf, nd, uio);
-		if(e){
-printf("move %d\n", e);
+		if(e)
 			break;
-}
 	}
 	btexit(s);
 	s->offset = uio->uio_offset;
@@ -746,7 +730,7 @@ const struct vops gefs_vops = {
 	.vop_getattr	= gefs_getattr,
 	.vop_setattr	= (void *)eopnotsupp,
 	.vop_read	= gefs_read,
-	.vop_write	= (void *)eopnotsupp,
+	.vop_write	= gefs_write,
 	.vop_ioctl	= (void *)eopnotsupp,
 	.vop_kqfilter	= (void *)eopnotsupp,
 	.vop_revoke	= vop_generic_revoke,
