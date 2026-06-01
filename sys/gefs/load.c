@@ -275,7 +275,9 @@ gefs_mount(struct mount *mp, const char *path, void *data,
 	}
 	for(i = 0; i < fs->narena; i++){
 		a = &fs->arenas[i];
-		//loadlog(a, a->loghd);
+		loadlog(a, a->loghd);
+		printf("\tarena %d: loghd %llx nlog %lld size %lld used %lld\n",
+		    i, a->loghd.addr, a->nlog, a->size, a->used);
 	}
 
 	printf("load %s:\n", path);

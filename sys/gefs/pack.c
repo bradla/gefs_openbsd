@@ -492,17 +492,8 @@ gefs_unpacksb(Gefs *fi, char *p0, int sz)
 		fi->arenabp[i].hash = UNPACK64(p);	p += 8;
 		fi->arenabp[i].gen = -1;
 	}
-	printf("hash input len: %ld\n", (long)(p - p0));
-	printf("first 16 bytes: %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x\n",
-	    (uchar)p0[0], (uchar)p0[1], (uchar)p0[2], (uchar)p0[3],
-	    (uchar)p0[4], (uchar)p0[5], (uchar)p0[6], (uchar)p0[7],
-	    (uchar)p0[8], (uchar)p0[9], (uchar)p0[10], (uchar)p0[11],
-	    (uchar)p0[12], (uchar)p0[13], (uchar)p0[14], (uchar)p0[15]);
-	printf("narena=%d, bytes for arenas=%ld\n", fi->narena, (long)(fi->narena * 16));
 	xh = gefs_bufhash(p0, p - p0);
 	dh = UNPACK64(p);			p += 8;
-	printf("computed hash: %llx\n", (unsigned long long)xh);
-	printf("stored hash:   %llx\n", (unsigned long long)dh);
 	if(dh != xh){
 		printf("bad superblock hash\n");
 		return -1;

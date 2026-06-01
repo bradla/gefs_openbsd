@@ -5,6 +5,7 @@
 #include <sys/proc.h>
 #include <sys/kernel.h>
 #include <sys/vnode.h>
+#include <sys/specdev.h>
 #include <sys/lock.h>
 #include <sys/mount.h>
 #include <sys/buf.h>
@@ -23,11 +24,11 @@
 #include "dat.h"
 #include "fns.h"
 
-vlong	blkalloc_lk(Arena*, int);
-vlong	blkalloc(int, uint, int);
-void	blkdealloc_lk(Arena*, vlong);
-Blk*	initblk(Blk*, vlong, vlong, int);
-void	readblk(Blk*, Bptr, int);
+vlong	gefs_blkalloc_lk(Arena*, int);
+vlong	gefs_blkalloc(int, uint, int);
+void	gefs_blkdealloc_lk(Arena*, vlong);
+Blk*	gefs_initblk(Blk*, vlong, vlong, int);
+int	gefs_readblk(Blk*, struct buf*, Bptr, int);
 
 int
 gefs_checkflag(Blk *b, int set, int clr)
@@ -66,24 +67,10 @@ syncblk(Blk *b)
 
 
 int
-gefs_readblk(Blk *b, Bptr bp, int flg)
+gefs_readblk(Blk *b, struct buf *buf, Bptr bp, int flg)
 {
-	struct buf *buf;
 	vlong xh, ck;
 	char *p;
-	int e;
-
-	if((e = bread(fs->dev, bp.addr/DEV_BSIZE, Blksz, &buf)) != 0)
-		return e;
-
-	/* get our own buffer and copy data, then release bread's buffer */
-	b->b = geteblk(Blksz);
-	if(b->b == nil){
-		brelse(buf);
-		return ENOMEM;
-	}
-	memcpy(b->b->b_data, buf->b_data, Blksz);
-	brelse(buf);
 
 	b->cnext = nil;
 	b->cprev = nil;
@@ -144,6 +131,26 @@ gefs_readblk(Blk *b, Bptr bp, int flg)
 	return 0;
 }
 
+/*
+ * I/O on a caller-owned buffer: the log runs inside the allocator,
+ * so it must never block allocating one from the cache.
+ */
+int
+gefs_rawio(Blk *b, int rw)
+{
+	struct buf *bp;
+
+	bp = b->b;
+	bp->b_dev = fs->dev->v_rdev;
+	bp->b_blkno = b->bp.addr / DEV_BSIZE;
+	bp->b_bcount = Blksz;
+	bp->b_resid = Blksz;
+	CLR(bp->b_flags, B_READ | B_WRITE | B_DONE | B_ERROR | B_EINTR);
+	SET(bp->b_flags, B_BUSY | B_RAW | rw);
+	VOP_STRATEGY(fs->dev, bp);
+	return biowait(bp);
+}
+
 Arena*
 gefs_pickarena(uint ty, uint hint, int tries)
 {
@@ -188,57 +195,53 @@ gefs_getarena(vlong b)
 void
 gefs_freerange(Avltree *t, vlong off, vlong len)
 {
-#ifdef NOTYET
 	Arange *r, *s;
 
 	assert(len % Blksz == 0);
-	if((r = calloc(1, sizeof(Arange))) == nil)
-		error(Enomem);
+	r = malloc(sizeof(Arange), M_TEMP, M_WAITOK | M_ZERO);
 	r->off = off;
 	r->len = len;
-	assert(avllookup(t, r, 0) == nil);
-	avlinsert(t, r);
+	assert(avllookup(t, &r->avl, 0) == nil);
+	avlinsert(t, &r->avl);
 
 Again:
-	s = (Arange*)avlprev(r);
+	s = (Arange*)avlprev(&r->avl);
 	if(s != nil){
 		if(s->off+s->len == r->off){
-			avldelete(t, r);
+			avldelete(t, &r->avl);
 			s->len = s->len + r->len;
-			free(r);
+			free(r, M_TEMP, sizeof(Arange));
 			r = s;
 			goto Again;
 		}
 		assert(s->off+s->len < r->off);
 	}
-	s = (Arange*)avlnext(r);
+	s = (Arange*)avlnext(&r->avl);
 	if(s != nil){
 		if(r->off+r->len == s->off){
-			avldelete(t, r);
+			avldelete(t, &r->avl);
 			s->off = r->off;
 			s->len = s->len + r->len;
-			free(r);
+			free(r, M_TEMP, sizeof(Arange));
 			r = s;
 			goto Again;
 		}
 		assert(r->off+r->len < s->off);
 	}
-#endif
 }
 
 void
 gefs_grabrange(Avltree *t, vlong off, vlong len)
 {
-#ifdef NOTYET
 	Arange *r, *s, q;
 	vlong l;
 
 	assert(len % Blksz == 0);
 	q.off = off;
 	q.len = len;
-	r = (Arange*)avllookup(t, &q.Avl, -1);
+	r = (Arange*)avllookup(t, &q.avl, -1);
 	if(r == nil || off + len > r->off + r->len)
-		abort();
+		panic("bad lookup");
 
 	if(off == r->off){
 		r->off += len;
@@ -246,20 +249,19 @@ gefs_grabrange(Avltree *t, vlong off, vlong len)
 	}else if(off + len == r->off + r->len){
 		r->len -= len;
 	}else if(off > r->off && off+len < r->off + r->len){
-		s = emalloc(sizeof(Arange), 0);
+		s = malloc(sizeof(Arange), M_TEMP, M_WAITOK | M_ZERO);
 		l = r->len;
 		s->off = off + len;
 		r->len = off - r->off;
 		s->len = l - r->len - len;
-		avlinsert(t, s);
+		avlinsert(t, &s->avl);
 	}else
-		abort();
+		panic("bad range");
 
 	if(r->len == 0){
-		avldelete(t, r);
-		free(r);
+		avldelete(t, &r->avl);
+		free(r, M_TEMP, sizeof(Arange));
 	}
-#endif
 }
 
 Blk*
@@ -361,21 +363,21 @@ gefs_logappend(Arena *a, vlong off, vlong len, int op)
 void
 gefs_loadlog(Arena *a, Bptr bp)
 {
-#ifdef NOTYET
 	vlong ent, off, len, gen;
 	int op, i, n;
 	char *d;
 	Blk *b;
 
 
-	dprint("loadlog %B\n", bp);
+	dprint("loadlog %llx\n", bp.addr);
 	traceb("loadlog", bp);
 	b = a->logbuf[0];
 	while(1){
-		bassert(b, checkflag(b, Bstatic, Bcached));
-		holdblk(b);
-		readblk(b, bp, 0);
-		dprint("\tload %B chain %B\n", bp, b->logp);
+		b->bp.addr = bp.addr;
+		if(gefs_rawio(b, B_READ) != 0)
+			panic("unable to read allocation log");
+		gefs_readblk(b, nil, bp, 0);
+		dprint("\tload %llx chain %llx\n", bp.addr, b->logp.addr);
 		a->nlog++;
 		for(i = 0; i < b->logsz; i += n){
 			d = b->data + i;
@@ -388,15 +390,10 @@ gefs_loadlog(Arena *a, Bptr bp)
 				gen = ent >> 8;
 				dprint("\tlog@%x: sync %lld\n", i, gen);
 				if(gen >= agetv(&fs->qgen)){
-					if(a->logtl == nil){
-						b->logp = Zb;
-						b->logsz = i;
-						a->logtl = b;
-						cachedel(b->bp.addr);
-						setflag(b, Bdirty, 0);
-						return;
-					}
-					dropblk(b);
+					b->logp = Zb;
+					b->logsz = i;
+					a->logtl = b;
+					gefs_setflag(b, Bdirty, 0);
 					return;
 				}
 				break;
@@ -405,19 +402,19 @@ gefs_loadlog(Arena *a, Bptr bp)
 			case LogAlloc1:
 				len = (op >= Log2wide) ? UNPACK64(d+8) : Blksz;
 				dprint("\tlog@%x alloc: %llx+%llx\n", i, off, len);
-				grabrange(a->free, off & ~0xff, len);
+				gefs_grabrange(a->free, off & ~0xff, len);
 				a->used += len;
 				break;
 			case LogFree:
 			case LogFree1:
 				len = (op >= Log2wide) ? UNPACK64(d+8) : Blksz;
 				dprint("\tlog@%x free: %llx+%llx\n", i, off, len);
-				freerange(a->free, off & ~0xff, len);
+				gefs_freerange(a->free, off & ~0xff, len);
 				a->used -= len;
 				break;
 			default:
 				dprint("\tlog@%x: log op %d\n", i, op);
-				abort();
+				panic("unknown log op");
 				break;
 			}
 		}
@@ -426,9 +423,7 @@ gefs_loadlog(Arena *a, Bptr bp)
 			return;
 		}
 		bp = b->logp;
-		dropblk(b);
 	}
-#endif
 }
 
 void
@@ -787,20 +782,28 @@ gefs_finalize(Blk *b)
 Blk*
 gefs_getblk(Bptr bp, int flg)
 {
+	struct buf *buf;
 	Blk *b;
-	int i;
+	int e;
 
-	i = gefs_ihash(bp.addr) % nelem(fs->blklk);
-//	mtx_enter(&fs->blklk[i]);
+	/*
+	 * The buffer cache holds the block's data; we keep the
+	 * buf busy (pinned) for the lifetime of the Blk and parse
+	 * its contents in place. dropblk() releases it. This makes
+	 * a held block exclusive: concurrent readers of the same
+	 * block serialize on the buf, which is fine for now.
+	 */
+	if((e = bread(fs->dev, bp.addr/DEV_BSIZE, Blksz, &buf)) != 0)
+		return nil;
 	b = emalloc(sizeof(Blk), 1);
 	b->ref = 1;
-	if(gefs_readblk(b, bp, flg) != 0){
+	b->b = buf;
+	if(gefs_readblk(b, buf, bp, flg) != 0){
+		brelse(buf);
 		free(b, M_TEMP, sizeof(Blk));
 		return nil;
 	}
 	b->bp.gen = bp.gen;
-//	gefs_cacheins(b);
-//	mtx_leave(&fs->blklk[i]);
 	return b;
 }
 

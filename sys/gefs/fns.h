@@ -36,6 +36,7 @@ Blk*	gefs_getroot(Tree*, int*);
 Blk*	gefs_getblk(Bptr, int);
 Blk*	gefs_holdblk(Blk*);
 void	gefs_dropblk(Blk*);
+int	gefs_rawio(Blk*, int);
 
 #define newblk		gefs_newblk
 #define newdblk		gefs_newdblk
@@ -45,6 +46,7 @@ void	gefs_dropblk(Blk*);
 #define holdblk		gefs_holdblk
 #define dropblk		gefs_dropblk
 #define loadarena	gefs_loadarena
+#define loadlog		gefs_loadlog
 
 void	lrutop(Blk*);
 void	lrubot(Blk*);
@@ -131,7 +133,7 @@ int	checkfs(int);
 
 
 #define dprint(...) \
-		if(debug) printf(__VA_ARGS__)
+//		if(debug) printf(__VA_ARGS__)
 
 #define fatal(...) \
 	do { printf(__VA_ARGS__); panic("gefs fatal"); } while(0)
