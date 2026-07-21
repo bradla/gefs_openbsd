@@ -61,6 +61,7 @@ gefs_loadarena(Arena *a, Bptr hd)
 		h1 = gefs_getblk(bp, GBnochk);
 
 	unpackarena(a, b->data, Arenasz);
+	rw_init(&a->lk, "gefsarena");
 	if((a->free = avlcreate(gefs_rangecmp)) == nil)
 		return -1;
 
@@ -77,11 +78,148 @@ gefs_loadarena(Arena *a, Bptr hd)
 	a->logbuf[1]->data = a->logbuf[1]->b->b_data;
 	a->logbuf[0]->bp = (Bptr){-1, -1, -1};
 	a->logbuf[1]->bp = (Bptr){-1, -1, -1};
+	a->logbuf[0]->ref = 1;
+	a->logbuf[1]->ref = 1;
 	gefs_setflag(a->logbuf[0], Bstatic, 0);
 	gefs_setflag(a->logbuf[1], Bstatic, 0);
 	a->h0 = h0;
 	a->h1 = h1;
 	a->used = a->size;
+	return 0;
+}
+
+int
+gefs_sync(struct mount *mp, int wait, int stall, struct ucred *cred, struct proc *p)
+{
+	Mount *mnt;
+	Arena *a;
+	Dlist *dl;
+	Tree *r;
+	int i;
+
+	qlock(&fs->synclk);
+//	if(waserror()){
+//		fprint(2, "failed to sync: %s\n", errmsg());
+//		aincl(&fs->rdonly, 1);
+//		qunlock(&fs->synclk);
+//		nexterror();
+//	}
+
+	/*
+	 * Wait for data that we're syncing to hit disk
+	 */
+	tracem("flush1");
+//	wrbarrier();
+	/*
+	 * pass 0: Update all open snapshots, and
+	 *  pack the blocks we want to sync. Snap
+	 *  while holding the write lock, and then
+	 *  wait until all the blocks they point at
+	 *  have hit disk; once they're on disk, we
+	 *  can take a consistent snapshot.
+         */
+	dl = emalloc(sizeof(Dlist), 1);
+	qlock(&fs->mutlk);
+//	epochstart(id);
+//	if(waserror()){
+//		free(dl);
+//		epochend(id);
+//		aincl(&fs->rdonly, 1);
+//		qunlock(&fs->mutlk);
+//		nexterror();
+//	}
+	tracem("packb");
+
+	for(mnt = agetp(&fs->mounts); mnt != nil; mnt = mnt->next){
+		r = agetp(&mnt->root);
+		r = gefs_updatesnap(r, mnt->name, mnt->flag);
+		aswapp(&mnt->root, r);
+	}
+
+	/*
+	 * Now that we've updated the snaps, we can sync the
+	 * dlist; the snap tree will not change from here.
+	 */
+	gefs_dlsync();
+	*dl = fs->snapdl;
+	fs->snapdl.hd = Zb;
+	fs->snapdl.tl = Zb;
+	fs->snapdl.ins = nil;
+	traceb("syncdl.dl", dl->hd);
+	traceb("syncdl.rb", fs->snap.bp);
+	for(i = 0; i < fs->narena; i++){
+		a = &fs->arenas[i];
+		qlock(&a->lk);
+		/*
+		 * because the log uses preallocated
+		 * blocks, we need to write the log
+		 * block out synchronously, or it may
+		 * get reused.
+		 */
+		logbarrier(a, agetv(&fs->qgen));
+		flushlog(a);
+
+		packarena(a->h0->data, Blksz, a);
+		packarena(a->h1->data, Blksz, a);
+		gefs_finalize(a->h0);
+		gefs_finalize(a->h1);
+		fs->arenabp[i] = a->h0->bp;
+		qunlock(&a->lk);
+	}
+	assert(fs->snapdl.hd.addr == -1);
+	traceb("packsb.rb", fs->snap.bp);
+	packsb(fs->sb0->b->b_data, Blksz, fs);
+	packsb(fs->sb1->b->b_data, Blksz, fs);
+	gefs_finalize(fs->sb0);
+	gefs_finalize(fs->sb1);
+	fs->snap.dirty = 0;
+//	epochend(id);
+	qunlock(&fs->mutlk);
+//	poperror();
+
+	/*
+	 * pass 1: sync block headers; if we crash here,
+	 *  the block footers are consistent, and we can
+	 *  use them.
+	 */
+	tracem("arenas0");
+	for(i = 0; i < fs->narena; i++)
+		gefs_enqueue(fs->arenas[i].h0);
+//	wrbarrier();
+
+	/*
+	 * pass 2: sync superblock; we have a consistent
+	 * set of block headers, so if we crash, we can
+	 * use the loaded block headers; the footers will
+	 * get synced after so that we can use them next
+	 * time around.
+         */
+	tracem("supers");
+	gefs_enqueue(fs->sb0);
+	gefs_enqueue(fs->sb1);
+//	wrbarrier();
+
+	/*
+	 * pass 3: sync block footers; if we crash here,
+	 *  the block headers are consistent, and we can
+	 *  use them.
+         */
+	tracem("arenas1");
+	for(i = 0; i < fs->narena; i++)
+		gefs_enqueue(fs->arenas[i].h1);
+
+	/*
+	 * Pass 4: clean up the old snap tree's deadlist.
+	 * we need to wait for all the new data to hit disk
+	 * before we can free anything, otherwise it gets
+	 * clobbered.
+	 */
+	tracem("snapdl");
+//	wrwait();
+	gefs_limbo(DFdlist, &dl->limbo);
+	qunlock(&fs->synclk);
+	tracem("synced");
+//	poperror();
 	return 0;
 }
 
@@ -104,8 +242,10 @@ gefs_attach(struct mount *mp, char *aname, struct vnode **vpp)
 		return e;
 }
 
-	if((mnt = gefs_getmount(aname)) == nil)
-		error(Enosnap);
+	if((mnt = gefs_getmount(aname)) == nil){
+		vput(vp);
+		return ENOENT;
+	}
 //	if(strcmp(aname, "dump") == 0){
 //		if(uid == noneid)
 //			error(Eperm);
@@ -223,6 +363,8 @@ gefs_mount(struct mount *mp, const char *path, void *data,
 		return ENOMEM;
 	if((dump = malloc(sizeof(Mount), M_TEMP, M_WAITOK|M_ZERO)) == NULL)
 		return ENOMEM;
+	rw_init(&dump->lk, IPL_NONE);
+	rw_init(&dump->dtablk, IPL_NONE);
 
 	fs->dev = devvp;
 
@@ -243,9 +385,9 @@ gefs_mount(struct mount *mp, const char *path, void *data,
 	ok1 = gefs_unpacksb(fs, fs->sb0->data, Blksz);
 	ok2 = gefs_unpacksb(fs, fs->sb1->data, Blksz);
 	if(ok1 == -1)
-		printf("unable to load primary superblock: %s\n", errmsg());
+		printf("unable to load primary superblock\n");
 	if(ok2 == -1)
-		printf("unable to load secondary superblock: %s\n", errmsg());
+		printf("unable to load secondary superblock\n");
 	if(ok1 == -1 && ok2 == -1){
 		printf("no valid superblock\n");
 		e = EINVAL;
@@ -274,10 +416,21 @@ gefs_mount(struct mount *mp, const char *path, void *data,
 			a->reserve = 8*MiB;
 	}
 	for(i = 0; i < fs->narena; i++){
+		Arange *fmax;
+
+		Arange *fr;
+
 		a = &fs->arenas[i];
 		loadlog(a, a->loghd);
-		printf("\tarena %d: loghd %llx nlog %lld size %lld used %lld\n",
-		    i, a->loghd.addr, a->nlog, a->size, a->used);
+		/* XXX bringup */
+		fmax = (Arange*)avlmax(a->free);
+		printf("\tarena %d: loghd %llx nlog %lld size %lld used %lld freetop %llx snaproot %llx\n",
+		    i, a->loghd.addr, a->nlog, a->size, a->used,
+		    fmax ? fmax->off : -1, fs->snap.bp.addr);
+		/* XXX bringup: dump the top of the free set so we can see
+		 * whether live metadata blocks (7ff..) are wrongly free */
+		for(fr = (Arange*)avlmax(a->free); fr != nil; fr = (Arange*)avlprev(&fr->avl))
+			printf("\t\tfree %llx+%llx\n", fr->off, fr->len);
 	}
 
 	printf("load %s:\n", path);
@@ -343,13 +496,6 @@ gefs_statfs(struct mount *mp, struct statfs *sbp, struct proc *p)
 	sbp->f_ffree = 0;
 	sbp->f_favail = 0;
 	copy_statfs_info(sbp, mp);
-	return 0;
-}
-
-int
-gefs_sync(struct mount *mp, int waitfor, int stall, struct ucred *cred, struct proc *p)
-{
-	printf("gefs_sync: not implemented\n");
 	return 0;
 }
 

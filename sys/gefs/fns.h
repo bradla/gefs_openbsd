@@ -1,7 +1,6 @@
 extern Gefs*	fs;
 extern int	debug;
 extern int	permissive;
-extern int	usereserve;
 extern char*	reamuser;
 extern Errctx**	errctx;
 extern Blk*	blkbuf;
@@ -42,11 +41,15 @@ int	gefs_rawio(Blk*, int);
 #define newdblk		gefs_newdblk
 #define dupblk		gefs_dupblk
 #define getroot		gefs_getroot
-#define getblk		gefs_getblk
 #define holdblk		gefs_holdblk
 #define dropblk		gefs_dropblk
 #define loadarena	gefs_loadarena
 #define loadlog		gefs_loadlog
+#define broke		gefs_broke
+#define flushlog	gefs_flushlog
+#define getarena	gefs_getarena
+#define compresslog	gefs_compresslog
+#define logbarrier	gefs_logbarrier
 
 void	lrutop(Blk*);
 void	lrubot(Blk*);
@@ -56,31 +59,31 @@ void	qput(Syncq*, Qent);
 
 Arena*	getarena(vlong);
 void	syncblk(Blk*);
-void	enqueue(Blk*);
+void	gefs_enqueue(Blk*);
 void	epochstart(int);
 void	epochend(int);
 void	epochwait(void);
 void	epochclean(void);
 void	gefs_limbo(int op, Limbo*);
-void	freeblk(Tree*, Blk*);
-void	freebp(Tree*, Bptr);
+void	gefs_freeblk(Tree*, Blk*);
+void	gefs_freebp(Tree*, Bptr);
 int	logbarrier(Arena *, vlong);
-void	killblk(Tree*, Bptr);
-ushort	blkfill(Blk*);
+void	gefs_killblk(Tree*, Bptr);
+ushort	gefs_blkfill(Blk*);
 uvlong	gefs_blkhash(Blk*);
 uvlong	gefs_bufhash(void*, size_t);
 u32int	gefs_ihash(uvlong);
 void	gefs_finalize(Blk*);
-
+int	gefs_sync(struct mount *, int, int, struct ucred *, struct proc *);
 Mount*	gefs_getmount(char*);
 void	gefs_clunkmount(Mount*);
 Dent*	getdent(Mount*, vlong, Xdir*);
 void	clunkdent(Mount*, Dent*);
 
-Tree*	updatesnap(Tree*, char*, int);
-void	tagsnap(Tree*, char*, int);
-void	delsnap(Tree*, vlong, char*);
-void	freedl(Dlist*, int);
+Tree*	gefs_updatesnap(Tree*, char*, int);
+void	gefs_tagsnap(Tree*, char*, int);
+void	gefs_delsnap(Tree*, vlong, char*);
+void	gefs_freedl(Dlist*);
 Tree*	gefs_opensnap(char*, int*);
 void	gefs_closesnap(Tree*);
 void	reamfs(char*);
@@ -91,14 +94,14 @@ void	loadlog(Arena*, Bptr);
 void	flushlog(Arena*);
 int	scandead(Dlist*, int, void(*)(Bptr, void*), void*);
 int	endfs(void);
-void	compresslog(Arena*);
-void	dlsync(void);
+void	gefs_compresslog(Arena*);
+void	gefs_dlsync(void);
 void	setval(Blk*, Kvp*);
 
 Conn*	newconn(int, int, int);
 void	putconn(Conn*);
 
-void	btupsert(Tree*, Msg*, int);
+void	gefs_btupsert(Tree*, Msg*, int);
 int	btlookup(Tree*, Key*, Kvp*, char*, int);
 void	btnewscan(Scan*, char*, int);
 int	btenter(Tree*, Scan*);
@@ -145,13 +148,14 @@ int	checkfs(int);
 
 #define bassert(b, cond)	assert(cond)
 
-label_t*	_waserror(void);
-_Noreturn void	error(char*, ...);
+//label_t*	_waserror(void);
+//_Noreturn void	error(char*, ...);
+#define error(...)	panic("%s", __VA_ARGS__)
 _Noreturn void	broke(char*, ...);
 _Noreturn void	nexterror(void);
-#define waserror()	(setjmp(_waserror()))
+//#define waserror()	(setjmp(_waserror()))
 #define errmsg()	((*errctx)->err)
-#define	poperror()	assert((*errctx)->nerrlab-- > 0)
+//#define	poperror()	assert((*errctx)->nerrlab-- > 0)
 #define estacksz()	((*errctx)->nerrlab)
 void	writetrace(void*, vlong);
 void	_trace(char*, Bptr, vlong, vlong);
@@ -162,7 +166,7 @@ void	dir2statbuf(Xdir*, struct vattr*);
 void	dlist2kv(Dlist*, Kvp*, char*, int);
 void	lbl2kv(char*, vlong, uint, Kvp*, char*, int);
 void	link2kv(vlong, vlong, Kvp*, char*, int);
-void	retag2kv(vlong, vlong, int, int, Kvp*, char*, int);
+char*	retag2kv(vlong, vlong, int, int, Kvp*, char*, int);
 void	tree2kv(Tree*, Kvp*, char*, int);
 
 void	kv2dir(Kvp*, Xdir*);
@@ -207,13 +211,16 @@ void	fzinit(void);
 void	fzwrite(int, void*);
 void	fzscan(int, void*);
 
+/* debug prints */
+void	gefs_rshowblk(Blk*, int, int);
+
 /* vnops */
 int	gefs_allocvp(struct mount*, struct vnode**, vlong);
 
 /* Plan 9 compatibility */
 #define lock(lk)	rw_enter_write(lk)
 #define unlock(lk)	rw_exit_write(lk)
-#define canqlock(lk)	(rw_enter(lk, RW_WRITE | RW_NOSLEEP) == 0)
+#define ASSERT_LOCKED(lk)	assert(rw_status(lk) != 0)
 #define qlock(lk)	rw_enter_write(lk)
 #define qunlock(lk)	rw_exit_write(lk)
 #define aincl(p, v)	atomic_add_int_nv((p), (v))
@@ -224,3 +231,4 @@ int	gefs_allocvp(struct mount*, struct vnode**, vlong);
 #define agetp(p)	(*(p))
 #define acasp(p, o, n)	atomic_cas_ptr(p, o, n)
 #define acasl(p, o, n)	atomic_cas_uint(p, o, n)
+#define getcallerpc(a)	((uintptr)__builtin_return_address(0))

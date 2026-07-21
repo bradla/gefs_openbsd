@@ -8,6 +8,7 @@
 #include <sys/rwlock.h>
 #include <sys/mount.h>
 #include <sys/malloc.h>
+#include <sys/pool.h>
 
 #include "u.h"
 #include "avl.h"
@@ -18,6 +19,67 @@
 const char zeroblock[Blksz];
 
 const struct vops gefs_vops;
+
+
+void
+gefs_upsert(Mount *mnt, Msg *m, int nm)
+{
+	Tree *r;
+
+	if(!(mnt->flag & Lmut))
+		error(Erdonly);
+	r = agetp(&mnt->root);
+	if(r->nlbl != 1 || r->nref != 0) {
+		r = gefs_updatesnap(r, mnt->name, mnt->flag);
+		aswapp(&mnt->root, r);
+	}
+	printf("upsert %s: pre  root %llx gen %lld memgen %lld snap %llx\n",
+	    mnt->name, r->bp.addr, r->gen, r->memgen, fs->snap.bp.addr);
+	gefs_btupsert(r, m, nm);
+	printf("upsert %s: post root %llx gen %lld memgen %lld snap %llx\n",
+	    mnt->name, r->bp.addr, r->gen, r->memgen, fs->snap.bp.addr);
+}
+
+//
+//static int
+//mode2bits(int req)
+//{
+//	int m;
+//
+//	m = 0;
+//	switch(req&0xf){
+//	case UIO_READ:	m = 04;	break;
+//	case UIO_WRITE:	m = 02;	break;
+//	case UIO_RDWR:	m = 06;	break;
+//	case UIO_EXEC:	m = 05;	break;
+//	}
+//	if(req&UIO_TRUNC)
+//		m |= 02;
+//	return m;
+//}
+//
+//static int
+//fsaccess(Fid *f, ulong fmode, int fuid, int fgid, int m)
+//{
+//	/* uid none gets only other permissions */
+//	if(f->permit)
+//		return 0;
+//	if(f->uid != noneid){
+//		if(f->uid == fuid)
+//			if((m & (fmode>>6)) == m)
+//				return 0;
+//		if(ingroup(f->uid, fgid))
+//			if((m & (fmode>>3)) == m)
+//				return 0;
+//	}
+//	if((m & fmode) == m){
+//		if((fmode & DMDIR) && (m == DMEXEC))
+//			return 0;
+//		if(!ingroup(f->uid, nogroupid))
+//			return 0;
+//	}
+//	return -1;
+//}
 
 Dent*
 getdent(Mount *mnt, vlong pqid, Xdir *d)
@@ -105,6 +167,8 @@ gefs_getmount(char *name)
 		rw_exit(&fs->mountlk);
 		return NULL;
 	}
+	rw_init(&mnt->lk, IPL_NONE);
+	rw_init(&mnt->dtablk, IPL_NONE);
 	aswapl(&mnt->ref, 1);
 	snprintf(mnt->name, sizeof(mnt->name), "%s", name);
 	if((t = gefs_opensnap(name, &flg)) == nil){
@@ -286,6 +350,13 @@ gefs_lookup(void *v)
 	}
 	if(btlookup(t, &k, &kv, kvbuf, sizeof(kvbuf)) != 0){
 		e = ENOENT;
+		if((cnp->cn_nameiop == CREATE || cnp->cn_nameiop == RENAME) &&
+		    (cnp->cn_flags & ISLASTCN)){
+			if((e = VOP_ACCESS(dvp, VWRITE, cnp->cn_cred, curproc)) != 0)
+				goto Out;
+			cnp->cn_flags |= SAVENAME;
+			e = EJUSTRETURN;
+		}
 		goto Out;
 	}
 	kv2dir(&kv, &d);
@@ -343,9 +414,8 @@ Out:
 int
 gefs_open(void *v)
 {
+	printf("open!\n");
 #ifdef NOTYET
-	struct vop_open_args *ap = v;
-	struct vnode *vp = ap->a_vp;
 	char *p, *e, buf[Kvmax];
 	int mbits;
 	Tree *t;
@@ -368,7 +438,7 @@ gefs_open(void *v)
 	if((f->qpath & Qdump) != 0){
 		filldumpdir(&d);
 	}else{
-		if(btlookup(t, f->dent, &kv, buf, sizeof(buf)) != 0)
+		if(!btlookup(t, f->dent, &kv, buf, sizeof(buf)))
 			error(Esrch);
 		kv2dir(&kv, &d);
 	}
@@ -381,9 +451,14 @@ gefs_open(void *v)
 		error(Ephase);
 	if((f->dent->qid.type & QTEXCL) && agetl(&f->dent->ref) != 1)
 		error(Elocked);
-	if(m->mode & ORCLOSE)
+	if((f->dent->qid.type & QTDIR) && (mbits & 0222) != 0)
+		error(Eperm);
+	if(m->mode & ORCLOSE){
+		if(fsaccess(f, f->dmode, f->duid, f->dgid, DMWRITE) == -1)
+			error(Eperm);
 		if((e = candelete(f)) != nil)
 			error(e);
+	}
 	if(fsaccess(f, d.mode, d.uid, d.gid, mbits) == -1)
 		error(Eperm);
 	f->dent->length = d.length;
@@ -444,7 +519,7 @@ gefs_open(void *v)
 		wunlock(f->dent);
 		poperror();
 	}
-	f->mode = mode2bits(m->mode);
+	f->mode = mbits;
 	if(m->mode & ORCLOSE)
 		poperror();	/* free(f->rclose) */
 
@@ -456,9 +531,160 @@ gefs_open(void *v)
 	poperror();
 	putfid(f);
 	poperror();
-	return 0;
+
+	respond(m, &r);
 #endif
 	return 0;
+}
+
+int
+gefs_create1(void *v)
+{
+	struct vop_create_args *ap = v;
+	struct vnode *dvp = ap->a_dvp;
+	struct vnode **vpp = ap->a_vpp;
+	struct componentname *cnp = ap->a_cnp;
+	int mkdir, e;
+	char *p, buf[Kvmax], upkbuf[Keymax], upvbuf[Inlmax], name[Keymax];
+	int nm, duid, dgid, dmode;
+	Dent *de;
+//	vlong oldlen;
+//	Qid old;
+	Msg mb[3];
+	Fid *f;
+	Xdir d;
+
+printf("create!\n");
+mkdir = 0;
+//	if((e = okname(m->name)) != nil)
+//		error(e);
+//	if(m->perm & (DMMOUNT|DMAUTH))
+//		error(Ebotch);
+//	if(m->perm & ~(DMDIR|DMAPPEND|DMEXCL|DMTMP|0777))
+//		error(Ewstatb);
+	f = dvp->v_data;
+	rw_enter(&f->lk, RW_READ);
+//	if(waserror()){
+//		wunlock(f);
+//		nexterror();
+//	}
+//	if(f->mode != -1)
+//		error(Einuse);
+	de = f->dent;
+//	if(walk1(agetp(&f->mnt->root), f->qpath, m->name, &old, &oldlen) == 0)
+//		error(Eexist);
+	rw_enter(&de->lk, RW_READ);
+//	if(waserror()){
+//		runlock(de);
+//		nexterror();
+//	}
+//	if(fs->nextqid >= Qdump)
+//		error(Enoqid);
+//	if(de->gone)
+//		error(Ephase);
+//	if((de->mode & DMDIR) == 0)
+//		error(Ecdir);
+//	if(fsaccess(f, de->mode, de->uid, de->gid, DMWRITE) == -1)
+//		error(Eperm);
+	duid = de->d.uid;
+	dgid = de->d.gid;
+	dmode = de->d.mode;
+//	poperror();
+	rw_exit(&de->lk);
+
+	nm = 0;
+	d.flag = 0;
+	d.qid.type = 0;
+//	if(m->perm & DMDIR)
+//		d.qid.type |= GEFS_QTDIR;
+//	if(m->perm & DMAPPEND)
+//		d.qid.type |= GEFS_QTAPPEND;
+//	if(m->perm & DMEXCL)
+//		d.qid.type |= GEFS_QTEXCL;
+//	if(m->perm & DMTMP)
+//		d.qid.type |= GEFS_QTTMP;
+	d.qid.path = fs->nextqid++;
+	d.qid.vers = 0;
+//	d.mode = m->perm;
+//	if(m->perm & DMDIR)
+//		d.mode &= ~0777 | de->mode & 0777;
+//	else
+//		d.mode &= ~0666 | de->mode & 0666;
+	snprintf(name, sizeof(name), "%.*s", (int)cnp->cn_namelen, cnp->cn_nameptr);
+	d.name = name;
+	d.atime = 0; //nsec();
+	d.mtime = d.atime;
+	d.length = 0;
+	d.uid = f->uid;
+	d.gid = dgid;
+	d.muid = f->uid;
+
+	mb[nm].op = Oinsert;
+	dir2kv(f->qpath, &d, &mb[nm].p, buf, sizeof(buf));
+	nm++;
+
+	if(mkdir){
+		mb[nm].op = Oinsert;
+		p = packsuper(upkbuf, sizeof(upkbuf), d.qid.path);
+		mb[nm].p.k.k = upkbuf;
+		mb[nm].p.k.nk = p - upkbuf;
+		p = packdkey(upvbuf, sizeof(upvbuf), f->qpath, d.name, cnp->cn_namelen);
+		mb[nm].p.v.v = upvbuf;
+		mb[nm].p.v.nv = p - upvbuf;
+		nm++;
+	}
+//	gefs_touch(f->dent, &mb[nm++]);
+	assert(nm <= nelem(mb));
+	gefs_upsert(f->mnt, mb, nm);
+
+//	if(m->mode & ORCLOSE){
+//		f->rclose = emalloc(sizeof(Amsg), 1);
+//		if(waserror()){
+//			free(f->rclose);
+//			f->rclose = nil;
+//			nexterror();
+//		}
+//	}
+	if((e = VFS_VGET(dvp->v_mount, d.qid.path, vpp)) != 0){
+		*vpp = nil;
+		goto Out;
+	}
+	de = getdent(f->mnt, f->qpath, &d);
+	clunkdent(f->mnt, f->dent);
+	f->pqpath = f->qpath;
+	f->qpath = d.qid.path;
+	f->dent = de;
+	f->duid = duid;
+	f->dgid = dgid;
+	f->dmode = dmode;
+//	f->mode = mode2bits(m->mode);
+//	if(m->mode & ORCLOSE)
+//		poperror();	/* free(f->rclose) */
+
+	rw_exit(&f->lk);
+//	poperror();
+//	putfid(f);
+//	poperror();
+	if((cnp->cn_flags & SAVESTART) == 0)
+		pool_put(&namei_pool, cnp->cn_pnbuf);
+	(*vpp)->v_data = f;
+	if(de->d.qid.type & GEFS_QTDIR)
+		(*vpp)->v_type = VDIR;
+	else
+		(*vpp)->v_type = VREG;
+Out:
+	return 0;
+}
+
+int
+gefs_create(void *v)
+{
+	int r;
+
+	qlock(&fs->mutlk);
+	r = gefs_create1(v);
+	qunlock(&fs->mutlk);
+	return r;
 }
 
 int
@@ -557,7 +783,7 @@ gefs_readb(Tree *t, Fid *f, vlong o, vlong *fop)
 		return nil;
 
 	bp = unpackbp(kv.v.v, kv.v.nv);
-	return getblk(bp, GBraw);
+	return gefs_getblk(bp, GBraw);
 }
 
 
@@ -716,7 +942,7 @@ gefs_reclaim(void *v)
 
 const struct vops gefs_vops = {
 	.vop_lookup	= gefs_lookup,
-	.vop_create	= (void *)eopnotsupp,
+	.vop_create	= gefs_create,
 	.vop_mknod	= (void *)eopnotsupp,
 	.vop_open	= gefs_open,
 	.vop_close	= gefs_close,

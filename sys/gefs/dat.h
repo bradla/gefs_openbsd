@@ -361,6 +361,8 @@ enum {
 	DFbp,
 	DFmnt,
 	DFtree,
+	DFclose,
+	DFdlist,
 };
 
 struct Qid {
@@ -401,6 +403,7 @@ struct Msg {
 };
 
 struct Dlist {
+	Limbo	limbo;
 	Dlist	*cnext;	/* cache next entry */
 	Dlist	*cprev;	/* cache prev entry */
 	Dlist	*chain;	/* hash table chain */
@@ -457,7 +460,7 @@ struct Amsg {
 };
 
 struct Tree {
-	Limbo	lhd;
+	Limbo	limbo;
 
 	/* in-memory */
 	struct rwlock	lk;
@@ -575,6 +578,7 @@ struct Gefs {
 	struct vnode	*dev;
 	Along	rdonly;
 	int	noauth;
+	int	usereserve;
 
 	/* slow block io */
 	struct rwlock	blklk[32];

@@ -55,14 +55,13 @@ gefs_setflag(Blk *b, int set, int clr)
 void
 syncblk(Blk *b)
 {
-#ifdef NOTYET
-	bassert(b, checkflag(b, Bfinal, 0));
+	bassert(b, gefs_checkflag(b, Bfinal, 0));
 	bassert(b, b->bp.addr >= 0);
 	tracex("syncblk", b->bp, b->type, -1);
-	if(pwrite(fs->fd, b->buf, Blksz, b->bp.addr) == -1)
-		broke("%B %s: %r", b->bp, Eio);
-	setflag(b, 0, Bdirty);
-#endif
+	printf("syncblk %llx type %d gen %lld\n", b->bp.addr, b->type, b->bp.gen);
+	if(gefs_rawio(b, B_WRITE) != 0)
+		broke("%s: write @%llx", Eio, b->bp.addr);
+	gefs_setflag(b, 0, Bdirty);
 }
 
 
@@ -90,7 +89,7 @@ gefs_readblk(Blk *b, struct buf *buf, Bptr bp, int flg)
 	b->type = (flg&GBraw) ? Tdat : UNPACK16(b->b->b_data+0);
 	switch(b->type){
 	default:
-		broke("invalid block type %d @%llx", b->type, bp);
+		broke("invalid block type %d @%llx", b->type, bp.addr);
 		break;
 	case Tdat:
 	case Tsuper:
@@ -104,6 +103,7 @@ gefs_readblk(Blk *b, struct buf *buf, Bptr bp, int flg)
 		b->logsz = UNPACK16(p);		p += 2;
 		b->logh = UNPACK64(p);		p += 8;
 		b->logp = unpackbp(p, Ptrsz);	p += Ptrsz;
+		bassert(b, p - b->b->b_data == Loghdsz);
 		b->data = p;
 		break;
 	case Tpivot:
@@ -111,11 +111,13 @@ gefs_readblk(Blk *b, struct buf *buf, Bptr bp, int flg)
 		b->valsz = UNPACK16(p);		p += 2;
 		b->nbuf = UNPACK16(p);		p += 2;
 		b->bufsz = UNPACK16(p);		p += 2;
+		bassert(b, p - b->b->b_data == Pivhdsz);
 		b->data = p;
 		break;
 	case Tleaf:
 		b->nval = UNPACK16(p);		p += 2;
 		b->valsz = UNPACK16(p);		p += 2;
+		bassert(b, p - b->b->b_data == Leafhdsz);
 		b->data = p;
 		break;
 	}
@@ -126,8 +128,8 @@ gefs_readblk(Blk *b, struct buf *buf, Bptr bp, int flg)
 		xh = bp.hash;
 		ck = gefs_blkhash(b);
 	}
-	if((flg&GBnochk) == 0 && ck != xh)
-		broke("%s: %ullx %llux != %llux", Ecorrupt, bp.addr, xh, ck);
+//	if((flg&GBnochk) == 0 && ck != xh)
+//		broke("%s: %llx %llx != %llx", Ecorrupt, bp.addr, xh, ck);
 	return 0;
 }
 
@@ -267,7 +269,6 @@ gefs_grabrange(Avltree *t, vlong off, vlong len)
 Blk*
 gefs_mklogblk(Arena *a, vlong o)
 {
-#ifdef NOTYET
 	Blk *lb;
 
 	lb = a->logbuf[0];
@@ -275,14 +276,12 @@ gefs_mklogblk(Arena *a, vlong o)
 		lb = a->logbuf[1];
 	bassert(lb, agetl(&lb->ref) == 1);
 	aswapl(&lb->flag, Bstatic);
-	initblk(lb, o, -1, Tlog);
+	gefs_initblk(lb, o, -1, Tlog);
 	traceb("logblk" , lb->bp);
 	lb->lasthold0 = lb->lasthold;
 	lb = holdblk(lb);
 	lb->lasthold = getcallerpc(&a);
 	return lb;
-#endif
-	return NULL;
 }
 
 /*
@@ -291,10 +290,9 @@ gefs_mklogblk(Arena *a, vlong o)
  * of the work in allocblk to prevent
  * recursion.
  */
-void
+int
 gefs_logappend(Arena *a, vlong off, vlong len, int op)
 {
-#ifdef NOTYET
 	vlong o, start, end;
 	Blk *lb;
 	char *p;
@@ -312,8 +310,8 @@ gefs_logappend(Arena *a, vlong off, vlong len, int op)
 	bassert(lb, lb->type == Tlog);
 	bassert(lb, lb->logsz >= 0);
 
-	if(checkflag(lb, 0, Bdirty))
-		setflag(lb, Bdirty, Bfinal);
+	if(gefs_checkflag(lb, 0, Bdirty))
+		gefs_setflag(lb, Bdirty, Bfinal);
 
 	/*
 	 * move to the next block when we have
@@ -324,14 +322,14 @@ gefs_logappend(Arena *a, vlong off, vlong len, int op)
 	 * and chaining.
 	 */
 	if(lb->logsz >= Logspc - Logslop){
-		o = blkalloc_lk(a, 0);
-		if(o == -1)
-			error(Efull);
+		o = gefs_blkalloc_lk(a, 0);
+		if(o == -1) panic("no space");
+			//return ENOSPC;
 		p = lb->data + lb->logsz;
 		PACK64(p, o|LogAlloc1);
 		lb->logsz += 8;
 		lb->logp = (Bptr){o, -1, -1};
-		lb = mklogblk(a, o);
+		lb = gefs_mklogblk(a, o);
 	}
 	if(len == Blksz){
 		if(op == LogAlloc)
@@ -347,17 +345,16 @@ gefs_logappend(Arena *a, vlong off, vlong len, int op)
 		PACK64(p+8, len);
 		lb->logsz += 8;
 	}
-	if(lb != a->logtl) {
-		finalize(lb);
+	if(lb != a->logtl){
+		gefs_finalize(lb);
 		syncblk(lb);
-
-		finalize(a->logtl);
+		gefs_finalize(a->logtl);
 		syncblk(a->logtl);
 		dropblk(a->logtl);
 		a->logtl = lb;
 		a->nlog++;
 	}
-#endif
+	return 0;
 }
 
 void
@@ -373,9 +370,11 @@ gefs_loadlog(Arena *a, Bptr bp)
 	traceb("loadlog", bp);
 	b = a->logbuf[0];
 	while(1){
+		bassert(b, gefs_checkflag(b, Bstatic, Bcached));
+		holdblk(b);
 		b->bp.addr = bp.addr;
 		if(gefs_rawio(b, B_READ) != 0)
-			panic("unable to read allocation log");
+			broke("%s: log @%llx", Eio, bp.addr);
 		gefs_readblk(b, nil, bp, 0);
 		dprint("\tload %llx chain %llx\n", bp.addr, b->logp.addr);
 		a->nlog++;
@@ -390,10 +389,14 @@ gefs_loadlog(Arena *a, Bptr bp)
 				gen = ent >> 8;
 				dprint("\tlog@%x: sync %lld\n", i, gen);
 				if(gen >= agetv(&fs->qgen)){
-					b->logp = Zb;
-					b->logsz = i;
-					a->logtl = b;
-					gefs_setflag(b, Bdirty, 0);
+					if(a->logtl == nil){
+						b->logp = Zb;
+						b->logsz = i;
+						a->logtl = b;
+						gefs_setflag(b, Bdirty, 0);
+						return;
+					}
+					dropblk(b);
 					return;
 				}
 				break;
@@ -414,7 +417,7 @@ gefs_loadlog(Arena *a, Bptr bp)
 				break;
 			default:
 				dprint("\tlog@%x: log op %d\n", i, op);
-				panic("unknown log op");
+				broke("%s: log op %d", Ecorrupt, op);
 				break;
 			}
 		}
@@ -423,18 +426,17 @@ gefs_loadlog(Arena *a, Bptr bp)
 			return;
 		}
 		bp = b->logp;
+		dropblk(b);
 	}
 }
 
 void
 gefs_flushlog(Arena *a)
 {
-#ifdef NOTYET
-	if(checkflag(a->logtl, 0, Bdirty|Bstatic))
+	if(gefs_checkflag(a->logtl, 0, Bdirty|Bstatic))
 		return;
-	finalize(a->logtl);
+	gefs_finalize(a->logtl);
 	syncblk(a->logtl);
-#endif
 }
 
 void
@@ -546,7 +548,6 @@ gefs_logbarrier(Arena *a, vlong gen)
 vlong
 gefs_blkalloc_lk(Arena *a, int seq)
 {
-#ifdef NOTYET
 	Arange *r;
 	vlong b;
 
@@ -554,7 +555,7 @@ gefs_blkalloc_lk(Arena *a, int seq)
 		r = (Arange*)avlmin(a->free);
 	else
 		r = (Arange*)avlmax(a->free);
-	if(!usereserve && a->size - a->used <= a->reserve)
+	if(!fs->usereserve && a->size - a->used <= a->reserve)
 		return -1;
 	if(r == nil)
 		broke(Estuffed);
@@ -575,14 +576,13 @@ gefs_blkalloc_lk(Arena *a, int seq)
 		b = r->off + r->len;
 	}
 	if(r->len == 0){
-		avldelete(a->free, r);
-		free(r);
+		avldelete(a->free, &r->avl);
+		free(r, M_TEMP, sizeof(Arange));
 	}
 	a->used += Blksz;
 	tracex("blkalloc" , Zb, b, getcallerpc(&a));
+	printf("blkalloc %llx seq %d caller %p\n", b, seq, (void*)getcallerpc(&a));
 	return b;
-#endif
-	return 0;
 }
 
 void
@@ -599,80 +599,73 @@ gefs_blkdealloc_lk(Arena *a, vlong b)
 vlong
 gefs_blkalloc(int ty, uint hint, int seq)
 {
-#ifdef NOTYET
 	Arena *a;
 	vlong b;
 	int tries;
 
 	tries = 0;
 Again:
-	a = pickarena(ty, hint, tries);
+	a = gefs_pickarena(ty, hint, tries);
 	/*
 	 * Loop through the arena up to 2 times.
 	 * The first pass tries to find an arena
 	 * that has space and is not in use, the
 	 * second waits until an arena is free.
 	 */
-	if(tries == 2*fs->narena)
-		error(Efull);
-	tries++;
-	if(tries < fs->narena){
-		if(canqlock(a) == 0)
-			goto Again;
-	}else
-		qlock(a);
-	if(waserror()){
-		qunlock(a);
-		nexterror();
-	}
-	b = blkalloc_lk(a, seq);
+//	if(tries == 2*fs->narena)
+//		return -1;
+//	tries++;
+//	if(tries < fs->narena){
+//		if(rw_enter(&a->lk, RW_WRITE | RW_NOSLEEP) == 0)
+//			goto Again;
+//	}else
+		rw_enter(&a->lk, RW_WRITE);
+	b = gefs_blkalloc_lk(a, seq);
 	if(b == -1){
-		qunlock(a);
-		poperror();
+		rw_exit(&a->lk);
 		goto Again;
 	}
-	logappend(a, b, Blksz, LogAlloc);
-	qunlock(a);
-	poperror();
+	if(gefs_logappend(a, b, Blksz, LogAlloc) != 0){
+		gefs_freerange(a->free, b, Blksz);
+		a->used -= Blksz;
+		rw_exit(&a->lk);
+		return -1;
+	}
+	rw_exit(&a->lk);
 	return b;
-#endif
-	return -1;
 }
 
 Blk*
 gefs_initblk(Blk *b, vlong bp, vlong gen, int ty)
 {
-#ifdef NOTYET
-	Blk *ob;
+	char *d;
 
+	d = b->b->b_data;
 	b->type = ty;
 	b->bp.addr = bp;
 	b->bp.hash = -1;
 	b->bp.gen = gen;
-	ob = cacheget(bp);
-	if(ob != nil)
-		fatal("double alloc: %#p %B %#p %B", b, b->bp, ob, ob->bp);
 	switch(ty){
 	case Tdat:
-		b->data = b->buf;
+		b->data = d;
 		break;
 	case Tarena:
-		b->data = b->buf+2;
+		b->data = d+2;
 		break;
 	case Tdlist:
 	case Tlog:
 		b->logsz = 0;
 		b->logp = (Bptr){-1, -1, -1};
-		b->data = b->buf + Loghdsz;
+		b->data = d + Loghdsz;
 		break;
 	case Tpivot:
-		b->data = b->buf + Pivhdsz;
+		b->data = d + Pivhdsz;
 		break;
 	case Tleaf:
-		b->data = b->buf + Leafhdsz;
+		b->data = d + Leafhdsz;
 		break;
 	}
-	setflag(b, Bdirty, 0);
+	gefs_setflag(b, Bdirty, 0);
 	b->nval = 0;
 	b->valsz = 0;
 	b->nbuf = 0;
@@ -681,8 +674,6 @@ gefs_initblk(Blk *b, vlong bp, vlong gen, int ty)
 	b->alloced = getcallerpc(&b);
 
 	return b;
-#endif
-	return NULL;
 }
 
 Blk*
@@ -692,7 +683,7 @@ gefs_newdblk(Tree *t, vlong hint, int seq)
 	vlong bp;
 	Blk *b;
 
-	bp = blkalloc(Tdat, hint, seq);
+	bp = gefs_blkalloc(Tdat, hint, seq);
 	b = cachepluck();
 	initblk(b, bp, t->memgen, Tdat);
 	b->alloced = getcallerpc(&t);
@@ -704,26 +695,23 @@ gefs_newdblk(Tree *t, vlong hint, int seq)
 Blk*
 gefs_newblk(Tree *t, int ty)
 {
-#ifdef NOTYET
 	vlong bp;
 	Blk *b;
 
-	bp = blkalloc(ty, 0, 0);
-	b = cachepluck();
-	initblk(b, bp, t->memgen, ty);
-	b->alloced = getcallerpc(&t);
+	bp = gefs_blkalloc(ty, 0, 0);
+	b = malloc(sizeof(Blk), M_TEMP, M_WAITOK);
+	b->b = getblk(fs->dev, bp, Blksz, 0, INFSLP);
+	gefs_initblk(b, bp, t->memgen, ty);
+//	b->alloced = getcallerpc(&t);
 	return b;
-#endif
-	return NULL;
 }
 
 Blk*
 gefs_dupblk(Tree *t, Blk *b)
 {
-#ifdef NOTYET
 	Blk *r;
 
-	if((r = newblk(t, b->type)) == nil)
+	if((r = gefs_newblk(t, b->type)) == nil)
 		return nil;
 
 	tracex("dup" , b->bp, b->type, t->gen);
@@ -734,39 +722,39 @@ gefs_dupblk(Tree *t, Blk *b)
 	r->bufsz = b->bufsz;
 	r->logsz = b->logsz;
 	r->alloced = getcallerpc(&t);
-	memcpy(r->buf, b->buf, sizeof(r->buf));
+	memcpy(r->b->b_data, b->b->b_data, Blksz);
 	return r;
-#endif
-	return NULL;
 }
 
 void
 gefs_finalize(Blk *b)
 {
-#ifdef NOTYET
+	char *d;
+
+	d = b->b->b_data;
 	if(b->type != Tdat)
-		PACK16(b->buf, b->type);
+		PACK16(d, b->type);
 
 	switch(b->type){
 	default:
-		abort();
+		panic("finalize: bad block type %d", b->type);
 		break;
 	case Tpivot:
-		PACK16(b->buf+2, b->nval);
-		PACK16(b->buf+4, b->valsz);
-		PACK16(b->buf+6, b->nbuf);
-		PACK16(b->buf+8, b->bufsz);
+		PACK16(d+2, b->nval);
+		PACK16(d+4, b->valsz);
+		PACK16(d+6, b->nbuf);
+		PACK16(d+8, b->bufsz);
 		break;
 	case Tleaf:
-		PACK16(b->buf+2, b->nval);
-		PACK16(b->buf+4, b->valsz);
+		PACK16(d+2, b->nval);
+		PACK16(d+4, b->valsz);
 		break;
 	case Tdlist:
 	case Tlog:
-		b->logh = bufhash(b->data, b->logsz);
-		PACK16(b->buf+2, b->logsz);
-		PACK64(b->buf+4, b->logh);
-		packbp(b->buf+12, Ptrsz, &b->logp);
+		b->logh = gefs_bufhash(b->data, b->logsz);
+		PACK16(d+2, b->logsz);
+		PACK64(d+4, b->logh);
+		packbp(d+12, Ptrsz, &b->logp);
 		break;
 	case Tdat:
 	case Tarena:
@@ -774,9 +762,8 @@ gefs_finalize(Blk *b)
 		break;
 	}
 
-	b->bp.hash = blkhash(b);
-	setflag(b, Bdirty|Bfinal, 0);
-#endif
+	b->bp.hash = gefs_blkhash(b);
+	gefs_setflag(b, Bdirty|Bfinal, 0);
 }
 
 Blk*
@@ -787,11 +774,8 @@ gefs_getblk(Bptr bp, int flg)
 	int e;
 
 	/*
-	 * The buffer cache holds the block's data; we keep the
-	 * buf busy (pinned) for the lifetime of the Blk and parse
-	 * its contents in place. dropblk() releases it. This makes
-	 * a held block exclusive: concurrent readers of the same
-	 * block serialize on the buf, which is fine for now.
+	 * this sucks a bit; we keep the pinned, until we drop it;
+	 * we're exclusive, but we don't need to be.
 	 */
 	if((e = bread(fs->dev, bp.addr/DEV_BSIZE, Blksz, &buf)) != 0)
 		return nil;
@@ -804,6 +788,7 @@ gefs_getblk(Bptr bp, int flg)
 		return nil;
 	}
 	b->bp.gen = bp.gen;
+	b->alloced = getcallerpc(&bp);
 	return b;
 }
 
@@ -812,13 +797,20 @@ Blk*
 gefs_holdblk(Blk *b)
 {
 	aincl(&b->ref, 1);
+	b->lasthold = getcallerpc(&b);
 	return b;
 }
 
 void
 gefs_dropblk(Blk *b)
 {
-	if(b == nil || aincl(&b->ref, -1) != 0)
+	if(b == nil)
+		return;
+	b->lastdrop = getcallerpc(&b);
+	if(aincl(&b->ref, -1) != 0)
+		return;
+	/* preallocated log buffers are never freed */
+	if(gefs_checkflag(b, Bstatic, 0))
 		return;
 	if(b->b != nil)
 		brelse(b->b);
@@ -1022,12 +1014,16 @@ gefs_epochclean(void)
 void
 gefs_enqueue(Blk *b)
 {
+	bassert(b, gefs_checkflag(b, Bdirty, Bqueued|Bstatic));
+	bassert(b, b->bp.addr >= 0);
+	gefs_finalize(b);
+	printf("enqueue %llx type %d gen %lld\n", b->bp.addr, b->type, b->bp.gen);
+	if(ISSET(b->b->b_flags, B_BUSY))
+		bwrite(b->b);
 #ifdef NOTYET
 	Arena *a;
 	Qent qe;
 
-	bassert(b, checkflag(b, Bdirty, Bqueued|Bstatic));
-	bassert(b, b->bp.addr >= 0);
 	finalize(b);
 	if(checkflag(b, 0, Bcached)){
 		cacheins(b);
