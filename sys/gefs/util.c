@@ -17,81 +17,15 @@
 
 Errctx **errctx;
 
-label_t*
-_waserror(void)
-{
-	Errctx *c;
-
-	c = *errctx;
-	c->nerrlab++;
-	assert(c->nerrlab > 0 && c->nerrlab < Estacksz);
-	return &c->errlab[c->nerrlab-1];
-}
-
-_Noreturn static void
-errorv(char *fmt, va_list ap, int broke)
-{
-	Errctx *c;
-
-	c = *errctx;
-	vsnprintf(c->err, sizeof(c->err), fmt, ap);
-	if(broke)
-		printf("%s\n", c->err);
-	assert(c->nerrlab > 0 && c->nerrlab < Estacksz);
-	longjmp(&c->errlab[--c->nerrlab]);
-}
-
 _Noreturn void
-broke(char *fmt, ...)
+gefs_broke(char *fmt, ...)
 {
+	char buf[256];
 	va_list ap;
 
-	atomic_add_int(&fs->rdonly, 1);
+	/* for now: a corrupt/failed block is fatal. later: go read-only. */
 	va_start(ap, fmt);
-	errorv(fmt, ap, 1);
-}
-
-_Noreturn void
-error(char *fmt, ...)
-{
-	va_list ap;
-
-	va_start(ap, fmt);
-	errorv(fmt, ap, 0);
-}
-
-_Noreturn void
-nexterror(void)
-{
-	Errctx *c;
-
-	c = *errctx;
-	assert(c->nerrlab > 0 && c->nerrlab < Estacksz);
-	longjmp(&c->errlab[--c->nerrlab]);
-}
-
-
-ushort
-blkfill(Blk *b)
-{
-	/* stub - return 0 for now */
-	return 0;
-}
-
-void
-enqueue(Blk *b)
-{
-	/* stub - sync queue not implemented */
-}
-
-void
-freeblk(Tree *t, Blk *b)
-{
-	/* stub - block freeing not implemented */
-}
-
-void
-freebp(Tree *t, Bptr bp)
-{
-	/* stub - block freeing not implemented */
+	vsnprintf(buf, sizeof(buf), fmt, ap);
+	va_end(ap);
+	panic("gefs: %s", buf);
 }

@@ -177,6 +177,7 @@ setmsg(Blk *b, Msg *m)
 
 	bassert(b, b->type == Tpivot);
 	b->bufsz += msgsz(m)-2;
+	assert(2*(b->nbuf+1) + b->bufsz <= Bufspc);
 
 	p = b->data + Pivspc + 2*b->nbuf;
 	o = Bufspc - b->bufsz;
@@ -343,7 +344,7 @@ copyup(Blk *n, Path *pp, int *nbytes)
 			if(keycmp(&kv.k, &m.p.k) > 0)
 				kv.k = m.p.k;
 		}
-		setptr(n, &kv.k, pp->nl->bp, blkfill(pp->nl));
+		setptr(n, &kv.k, pp->nl->bp, gefs_blkfill(pp->nl));
 		if(nbytes != nil)
 			*nbytes += valsz(&kv);
 	}
@@ -354,7 +355,7 @@ copyup(Blk *n, Path *pp, int *nbytes)
 			if(keycmp(&kv.k, &m.p.k) > 0)
 				kv.k = m.p.k;
 		}
-		setptr(n, &kv.k, pp->nr->bp, blkfill(pp->nr));
+		setptr(n, &kv.k, pp->nr->bp, gefs_blkfill(pp->nr));
 		if(nbytes != nil)
 			*nbytes += valsz(&kv);
 	}
@@ -413,7 +414,6 @@ statupdate(Kvp *kv, Msg *m)
 static int
 apply(Kvp *kv, Msg *m, char *buf, int nbuf)
 {
-	vlong *pv;
 	char *p;
 	Tree t;
 
@@ -433,10 +433,14 @@ apply(Kvp *kv, Msg *m, char *buf, int nbuf)
 		return 1;
 	case Orelink:
 	case Oreprev:
+	case Oincref:
 		unpacktree(&t, kv->v.v, kv->v.nv);
 		p = m->p.v.v;
-		pv = (m->op == Orelink) ? &t.succ : &t.pred;
-		*pv = UNPACK64(p);	p += 8;
+		if(m->op == Orelink)
+			t.succ = UNPACK64(p);
+		else if(m->op == Oreprev)
+			t.pred = UNPACK64(p);
+		p += 8;
 		t.nlbl += *p;		p++;
 		t.nref += *p;		p++;
 		assert(t.nlbl >= 0 && t.nref >= 0);
@@ -452,15 +456,15 @@ static void
 setb(Blk **dst, Tree *t, Blk *b)
 {
 	if(*dst != nil){
-		freeblk(t, *dst);
+		gefs_freeblk(t, *dst);
 		dropblk(*dst);
 	}
 	if(b->nval == 0){
-		freeblk(t, b);
+		gefs_freeblk(t, b);
 		dropblk(b);
 		*dst = nil;
 	}else{
-		enqueue(b);
+		gefs_enqueue(b);
 		*dst = b;
 	}
 }
@@ -512,7 +516,7 @@ updateleaf(Tree *t, Path *up, Path *p)
 	 * messages are.
 	 */
 	full = 0;
-	spc = Leafspc - blkfill(b);
+	spc = Leafspc - gefs_blkfill(b);
 	n = newblk(t, b->type);
 	assert(i >= 0 && j >= 0);
 	while(i < b->nval || j < up->hi){
@@ -548,7 +552,7 @@ updateleaf(Tree *t, Path *up, Path *p)
 			|| m.op == Oinsert
 			|| m.op == Odelete){
 				bp = unpackbp(v.v.v, v.v.nv);
-				freebp(t, bp);
+				gefs_freebp(t, bp);
 			}
 			ok = apply(&v, &m, buf, sizeof(buf));
 			goto Copyloop;
@@ -575,7 +579,7 @@ updateleaf(Tree *t, Path *up, Path *p)
 				|| m.op == Oinsert
 				|| m.op == Odelete){
 					bp = unpackbp(v.v.v, v.v.nv);
-					freebp(t, bp);
+					gefs_freebp(t, bp);
 				}
 				p->pullsz += msgsz(&m);
 				ok = apply(&v, &m, buf, sizeof(buf));
@@ -705,11 +709,11 @@ splitleaf(Tree *t, Path *up, Path *p)
 	b = p->b;
 	l = nil;
 	r = nil;
-	if(waserror()){
-		efreeblk(t, l);
-		efreeblk(t, r);
-		nexterror();
-	}
+//	if(waserror()){
+//		efreeblk(t, l);
+//		efreeblk(t, r);
+//		nexterror();
+//	}
 	l = newblk(t, b->type);
 	r = newblk(t, b->type);
 
@@ -753,7 +757,7 @@ splitleaf(Tree *t, Path *up, Path *p)
 			|| m.op == Oinsert
 			|| m.op == Odelete){
 				bp = unpackbp(v.v.v, v.v.nv);
-				freebp(t, bp);
+				gefs_freebp(t, bp);
 			}
 			ok = apply(&v, &m, buf, sizeof(buf));
 			goto Copyloop;
@@ -779,7 +783,7 @@ splitleaf(Tree *t, Path *up, Path *p)
 				|| m.op == Oinsert
 				|| m.op == Odelete){
 					bp = unpackbp(v.v.v, v.v.nv);
-					freebp(t, bp);
+					gefs_freebp(t, bp);
 				}
 				p->pullsz += msgsz(&m);
 				ok = apply(&v, &m, buf, sizeof(buf));
@@ -794,7 +798,7 @@ splitleaf(Tree *t, Path *up, Path *p)
 	p->op = POsplit;
 	setb(&p->nl, t, l);
 	setb(&p->nr, t, r);
-	poperror();
+//	poperror();
 }
 
 /*
@@ -819,11 +823,11 @@ splitpiv(Tree *t, Path *up, Path *p, Path *pp)
 	b = p->b;
 	l = nil;
 	r = nil;
-	if(waserror()){
-		efreeblk(t, l);
-		efreeblk(t, r);
-		nexterror();
-	}
+//	if(waserror()){
+//		efreeblk(t, l);
+//		efreeblk(t, r);
+//		nexterror();
+//	}
 	l = newblk(t, b->type);
 	r = newblk(t, b->type);
 	d = l;
@@ -860,7 +864,7 @@ splitpiv(Tree *t, Path *up, Path *p, Path *pp)
 	p->op = POsplit;
 	setb(&p->nl, t, l);
 	setb(&p->nr, t, r);
-	poperror();
+//	poperror();
 }
 
 static void
@@ -895,86 +899,67 @@ merge(Tree *t, Path *p, Path *pp, int idx, Blk *a, Blk *b)
 }
 
 /*
- * Scan a single block for the split offset;
- * returns 1 if we'd spill out of the buffer,
- * updates *idx and returns 0 otherwise.
+ * Find the first message in buffers of l and r with key >= m.
+ * Trybalance already guarantees we have space for any split
+ * that we pick here.
  */
 static int
-spillscan(Blk *d, Blk *b, Msg *m, int *idx, int o)
+splitidx(Blk *l, Blk *r, Msg *m, int idx)
 {
-	int i, used;
+	int i;
 	Msg n;
 
-	used = 2*d->nbuf + d->bufsz;
-	for(i = *idx; i < b->nbuf; i++){
-		getmsg(b, i, &n);
-		if(keycmp(&m->p.k, &n.p.k) <= 0){
-			*idx = i + o;
-			return 0;
-		}
-		used += msgsz(&n);
-		if(used > Bufspc)
-			return 1;
-	}
-	*idx = b->nbuf;
-	return 0;
-}
-
-/*
- * Returns whether the keys in b between
- * idx and m would spill out of the buffer
- * of d.
- */
-static int
-spillsbuf(Blk *d, Blk *l, Blk *r, Msg *m, int *idx)
-{
 	if(l->type == Tleaf)
-		return 0;
-
-	if(*idx < l->nbuf && spillscan(d, l, m, idx, 0))
-		return 1;
-	if(*idx >= l->nbuf && spillscan(d, r, m, idx, l->nbuf))
-		return 1;
-	return 0;
+		return idx;
+	for(i = idx; i < l->nbuf + r->nbuf; i++){
+		if(i < l->nbuf)
+			getmsg(l, i, &n);
+		else
+			getmsg(r, i - l->nbuf, &n);
+		if(keycmp(&m->p.k, &n.p.k) <= 0)
+			break;
+	}
+	return i;
 }
 
 static void
 rotate(Tree *t, Path *p, Path *pp, int midx, Blk *a, Blk *b, int halfpiv)
 {
-	int i, o, cp, sp, idx;
+	int i, o, sz, sp;
 	Blk *d, *l, *r;
 	Msg m;
 
 	l = nil;
 	r = nil;
-	if(waserror()){
-		efreeblk(t, l);
-		efreeblk(t, r);
-		nexterror();
-	}
+//	if(waserror()){
+//		efreeblk(t, l);
+//		efreeblk(t, r);
+//		nexterror();
+//	}
 	l = newblk(t, a->type);
 	r = newblk(t, a->type);
 	d = l;
-	cp = 0;
-	sp = -1;
-	idx = 0;
+	sz = 0;
+	sp = 0;
 	for(i = 0; i < a->nval; i++){
 		getval(a, i, &m.p);
-		if(d == l && (cp >= halfpiv || spillsbuf(d, a, b, &m, &idx))){
-			sp = idx;
-			d = r;
+		if(d == l){
+			sp = splitidx(a, b, &m, sp);
+			if(sz >= halfpiv)
+				d = r;
 		}
 		setval(d, &m.p);
-		cp += valsz(&m.p);
+		sz += valsz(&m.p);
 	}
 	for(i = 0; i < b->nval; i++){
 		getval(b, i, &m.p);
-		if(d == l && (cp >= halfpiv || spillsbuf(d, a, b, &m, &idx))){
-			sp = idx;
-			d = r;
+		if(d == l){
+			sp = splitidx(a, b, &m, sp);
+			if(sz >= halfpiv)
+				d = r;
 		}
 		setval(d, &m.p);
-		cp += valsz(&m.p);
+		sz += valsz(&m.p);
 	}
 	if(a->type == Tpivot){
 		d = l;
@@ -1002,7 +987,7 @@ rotate(Tree *t, Path *p, Path *pp, int midx, Blk *a, Blk *b, int halfpiv)
 	pp->op = POrot;
 	setb(&pp->nl, t, l);
 	setb(&pp->nr, t, r);
-	poperror();
+//	poperror();
 }
 
 static void
@@ -1047,18 +1032,18 @@ trybalance(Tree *t, Path *p, Path *pp, int idx)
 	l = nil;
 	r = nil;
 	m = holdblk(pp->nl);
-	if(waserror()){
-		dropblk(m);
-		dropblk(l);
-		dropblk(r);
-		nexterror();
-	}
+//	if(waserror()){
+//		dropblk(m);
+//		dropblk(l);
+//		dropblk(r);
+//		nexterror();
+//	}
 	spc = (m->type == Tleaf) ? Leafspc : Pivspc;
 	if(idx-1 >= 0){
 		getval(p->b, idx-1, &kl);
 		bp = getptr(&kl, &fill);
-		if(fill + blkfill(m) < spc){
-			l = getblk(bp, 0);
+		if(fill + gefs_blkfill(m) < spc){
+			l = gefs_getblk(bp, 0);
 			rotmerge(t, p, pp, idx-1, l, m);
 			goto Done;
 		}
@@ -1066,8 +1051,8 @@ trybalance(Tree *t, Path *p, Path *pp, int idx)
 	if(idx+1 < p->b->nval){
 		getval(p->b, idx+1, &kr);
 		bp = getptr(&kr, &fill);
-		if(fill + blkfill(m) < spc){
-			r = getblk(bp, 0);
+		if(fill + gefs_blkfill(m) < spc){
+			r = gefs_getblk(bp, 0);
 			rotmerge(t, p, pp, idx, m, r);
 			goto Done;
 		}
@@ -1076,7 +1061,7 @@ Done:
 	dropblk(m);
 	dropblk(l);
 	dropblk(r);
-	poperror();
+//	poperror();
 }
 
 static Path*
@@ -1119,10 +1104,28 @@ flush(Tree *t, Path *path, int npath)
 		 */
 		if(!filledpiv(p->b, 2)){
 			trybalance(t, p, pp, p->idx);
-			/* If we merged the root node, break out. */
-			if(up == path && pp != nil && pp->op == POmerge && p->b->nval == 2){
-				rp = pp;
-				goto Out;
+			/*
+			 * if we merged the root node, and the
+			 * buffer was empty, break out; if we
+			 * still have data in the buffer, pull
+			 * it down and allow for a degenerate
+			 * root node that we retry in upsert.
+			 *
+			 * if we cleared a degenerate root,
+			 * then we want to drop it from the
+			 * tree.
+			 */
+			if(up == path			/* at root */
+			&& pp != nil			/* has child */
+			&& pp->nl != nil		/* didn't drop this node */
+			&& pp->nr == nil		/* no siblings */
+			&& pp->npull == p->b->nbuf){	/* got the whole buffer */
+				if((pp->op == POmerge && p->b->nval == 2)
+				|| (pp->op == POmod && p->b->nval == 1)){
+					pp->npull = p->npull;
+					rp = pp;
+					goto Out;
+				}
 			}
 			updatepiv(t, up, p, pp);
 			rp = p;
@@ -1139,7 +1142,7 @@ flush(Tree *t, Path *path, int npath)
 		rp->npull = pp->npull;
 		rp->pullsz = pp->pullsz;
 		copyup(rp->nl, pp, nil);
-		enqueue(rp->nl);
+		gefs_enqueue(rp->nl);
 	}
 Out:
 	return rp;
@@ -1152,7 +1155,7 @@ freepath(Tree *t, Path *path, int npath, int ok)
 
 	for(p = path; p != path + npath; p++){
 		if(ok && p->b != nil)
-			freeblk(t, p->b);
+			gefs_freeblk(t, p->b);
 		dropblk(p->b);
 		dropblk(p->nl);
 		dropblk(p->nr);
@@ -1214,7 +1217,7 @@ fastupsert(Tree *t, Blk *b, Msg *msg, int nmsg)
 	Blk *r;
 
 	if((r = dupblk(t, b)) == nil)
-		error(Enomem);
+		error("dup failed");
 
 	nbuf = r->nbuf;
 	for(i = 0; i < nmsg; i++)
@@ -1249,29 +1252,29 @@ fastupsert(Tree *t, Blk *b, Msg *msg, int nmsg)
 		memmove(p+2, p, 2*(nbuf+i-ri));
 		PACK16(p, o);
 	}
-	enqueue(r);
+	gefs_enqueue(r);
 
 	lock(&t->lk);
 	t->bp = r->bp;
 	t->dirty = 1;
 	unlock(&t->lk);
 
-	freeblk(t, b);
+	gefs_freeblk(t, b);
 	dropblk(b);
 	dropblk(r);
 }
 	
 
 void
-btupsert(Tree *t, Msg *msg, int nmsg)
+gefs_btupsert(Tree *t, Msg *msg, int nmsg)
 {
-	int i, npath, npull, dh, sz, height;
+	int i, npath, npull, dh, sz, height, degen;
 	Path *path, *rp;
 	Blk *b, *rb;
 	Kvp sep;
 	Bptr bp;
 
-	assert(!canqlock(&fs->mutlk));
+	ASSERT_LOCKED(&fs->mutlk);
 	if(agetl(&fs->rdonly))
 		error(Erdonly);
 	sz = 0;
@@ -1284,14 +1287,14 @@ btupsert(Tree *t, Msg *msg, int nmsg)
 	npull = 0;
 Again:
 	b = getroot(t, &height);
-	if(waserror()){
-		aincl(&fs->rdonly, 1);
-		dropblk(b);
-		nexterror();
-	}
-	if(npull == 0 && b->type == Tpivot && !filledbuf(b, nmsg, sz)){
+//	if(waserror()){
+//		aincl(&fs->rdonly, 1);
+//		dropblk(b);
+//		nexterror();
+//	}
+	if(npull == 0 && b->type == Tpivot && b->nval > 1 && !filledbuf(b, nmsg, sz)){
 		fastupsert(t, b, msg, nmsg);
-		poperror();
+//		poperror();
 		return;
 	}
 	/*
@@ -1300,12 +1303,13 @@ Again:
 	 * node in the path.
 	 */
 	if((path = malloc((height + 2) * sizeof(Path), M_TEMP, M_NOWAIT | M_ZERO)) == nil)
-		error(Enomem);
-	poperror();
-	if(waserror()){
-		freepath(t, path, height+2, 0);	/* npath not volatile */
-		nexterror();
-	}
+		error("path failed");
+//	poperror();
+//	if(waserror()){
+//		freepath(t, path, height+2, 0);	/* npath not volatile */
+//		nexterror();
+//	}
+	degen = 0;
 	npath = 0;
 	path[npath].b = nil;
 	path[npath].idx = -1;
@@ -1317,12 +1321,12 @@ Again:
 	path[0].lo = npull;
 	path[0].hi = nmsg;
 	while(b->type == Tpivot){
-		if(!filledbuf(b, nmsg, path[npath - 1].sz))
+		if(b->nval > 1 && !filledbuf(b, nmsg, path[npath - 1].sz))
 			break;
 		victim(b, &path[npath]);
 		getval(b, path[npath].idx, &sep);
 		bp = unpackbp(sep.v.v, sep.v.nv);
-		b = getblk(bp, 0);
+		b = gefs_getblk(bp, 0);
 		npath++;
 		assert(npath < height+2);
 	}
@@ -1347,7 +1351,15 @@ Again:
 	else
 		fatal("broken path change");
 
-	bassert(rb, rb->bp.addr != 0);
+	/*
+	 * if we merged the root block, but there
+	 * was still data stuck in the buffer, we
+	 * should try again to clear out the data
+	 * in the degenerate root.
+	 */
+	if(rb->type == Tpivot && rb->nval == 1)
+		degen = 1;
+
 	bassert(rb, rb->bp.addr != 0);
 
 	lock(&t->lk);
@@ -1359,9 +1371,9 @@ Again:
 
 	npull += rp->npull;
 	freepath(t, path, npath, 1);
-	poperror();
+//	poperror();
 
-	if(npull != nmsg){
+	if(npull != nmsg || degen){
 		tracem("short pull");
 		goto Again;
 	}
@@ -1378,7 +1390,7 @@ getroot(Tree *t, int *h)
 		*h = t->ht;
 	unlock(&t->lk);
 
-	return getblk(bp, 0);
+	return gefs_getblk(bp, 0);
 }
 
 /*
@@ -1394,6 +1406,7 @@ btlookup(Tree *t, Key *k, Kvp *r, char *buf, int nbuf)
 	Msg m;
 
 	b = getroot(t, &h);
+gefs_rshowblk(b, 1, 0);
 	if((p = malloc(h * sizeof(Blk*), M_TEMP, M_NOWAIT | M_ZERO)) == nil){
 		dropblk(b);
 		return ENOMEM;
@@ -1401,12 +1414,15 @@ btlookup(Tree *t, Key *k, Kvp *r, char *buf, int nbuf)
 	ok = 0;
 	p[0] = holdblk(b);
 	for(i = 1; i < h; i++){
+printf("looking up ");
+gefs_dump_key(k);
+printf("\n");
 		if(blksearch(p[i-1], k, r, &same) == -1){
 printf("blksearch not found\n");
 			break;
 }
 		bp = unpackbp(r->v.v, r->v.nv);
-		p[i] = getblk(bp, 0);
+		p[i] = gefs_getblk(bp, 0);
 	}
 	if(p[h-1] != nil)
 		blksearch(p[h-1], k, r, &ok);
@@ -1490,7 +1506,7 @@ btenter(Tree *t, Scan *s)
 				}
 			}
 			bp = unpackbp(v.v.v, v.v.nv);
-			if((b = getblk(bp, 0)) == NULL)
+			if((b = gefs_getblk(bp, 0)) == NULL)
 				return EIO;
 			p[i+1].b = b;
 		}else if(p[i].vi == -1 || !same || !s->first)
@@ -1538,7 +1554,7 @@ Again:
 		for(i = start; i < h; i++){
 			getval(p[i-1].b, p[i-1].vi, &kv);
 			bp = unpackbp(kv.v.v, kv.v.nv);
-			if((p[i].b = getblk(bp, 0)) == nil)
+			if((p[i].b = gefs_getblk(bp, 0)) == nil)
 				return EIO;
 		}
 

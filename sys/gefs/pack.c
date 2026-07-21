@@ -257,11 +257,12 @@ tree2kv(Tree *t, Kvp *kv, char *buf, int nbuf)
 	kv->v.nv = p - kv->v.v;
 }
 
-void
+char*
 retag2kv(vlong gen, vlong link, int dlbl, int dref, Kvp *kv, char *buf, int nbuf)
 {
 	char *p;
 
+	assert(gen != -1);
 	assert(nbuf >= 8+1+1);
 	kv->k.k = buf;
 	if((p = packsnap(buf, nbuf, gen)) == nil)
@@ -273,6 +274,7 @@ retag2kv(vlong gen, vlong link, int dlbl, int dref, Kvp *kv, char *buf, int nbuf
 	*p = dlbl;		p += 1;
 	*p = dref;		p += 1;
 	kv->v.nv = p - kv->v.v;
+	return p;
 }
 
 void

@@ -58,12 +58,11 @@ void	qinit(Syncq*);
 void	qput(Syncq*, Qent);
 
 Arena*	getarena(vlong);
-void	syncblk(Blk*);
+void	gefs_syncblk(Blk*);
 void	gefs_enqueue(Blk*);
 void	epochstart(int);
 void	epochend(int);
-void	epochwait(void);
-void	epochclean(void);
+int	epochclean(void);
 void	gefs_limbo(int op, Limbo*);
 void	gefs_freeblk(Tree*, Blk*);
 void	gefs_freebp(Tree*, Bptr);
@@ -82,8 +81,9 @@ void	clunkdent(Mount*, Dent*);
 
 Tree*	gefs_updatesnap(Tree*, char*, int);
 void	gefs_tagsnap(Tree*, char*, int);
-void	gefs_delsnap(Tree*, vlong, char*);
+int	gefs_delsnap(Tree*, vlong, char*);
 void	gefs_freedl(Dlist*);
+Tree*	opentree(vlong);
 Tree*	gefs_opensnap(char*, int*);
 void	gefs_closesnap(Tree*);
 void	reamfs(char*);

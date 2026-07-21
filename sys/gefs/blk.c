@@ -53,7 +53,7 @@ gefs_setflag(Blk *b, int set, int clr)
 }
 
 void
-syncblk(Blk *b)
+gefs_syncblk(Blk *b)
 {
 	bassert(b, gefs_checkflag(b, Bfinal, 0));
 	bassert(b, b->bp.addr >= 0);
@@ -134,8 +134,9 @@ gefs_readblk(Blk *b, struct buf *buf, Bptr bp, int flg)
 }
 
 /*
- * I/O on a caller-owned buffer: the log runs inside the allocator,
- * so it must never block allocating one from the cache.
+ * the log runs inside the allocator, so it must never
+ * block allocating anything from the cache.
+ * HACK HACK HACK
  */
 int
 gefs_rawio(Blk *b, int rw)
@@ -147,6 +148,8 @@ gefs_rawio(Blk *b, int rw)
 	bp->b_blkno = b->bp.addr / DEV_BSIZE;
 	bp->b_bcount = Blksz;
 	bp->b_resid = Blksz;
+	if(rw == B_WRITE)
+		bp->b_vp->v_numoutput++;
 	CLR(bp->b_flags, B_READ | B_WRITE | B_DONE | B_ERROR | B_EINTR);
 	SET(bp->b_flags, B_BUSY | B_RAW | rw);
 	VOP_STRATEGY(fs->dev, bp);
@@ -347,9 +350,9 @@ gefs_logappend(Arena *a, vlong off, vlong len, int op)
 	}
 	if(lb != a->logtl){
 		gefs_finalize(lb);
-		syncblk(lb);
+		gefs_syncblk(lb);
 		gefs_finalize(a->logtl);
-		syncblk(a->logtl);
+		gefs_syncblk(a->logtl);
 		dropblk(a->logtl);
 		a->logtl = lb;
 		a->nlog++;
@@ -436,7 +439,7 @@ gefs_flushlog(Arena *a)
 	if(gefs_checkflag(a->logtl, 0, Bdirty|Bstatic))
 		return;
 	gefs_finalize(a->logtl);
-	syncblk(a->logtl);
+	gefs_syncblk(a->logtl);
 }
 
 void
@@ -493,7 +496,7 @@ gefs_compresslog(Arena *a)
 		if(b->logsz >= Logspc - Logslop){
 			b->logp = (Bptr){blks[i], -1, -1};
 			finalize(b);
-			syncblk(b);
+			gefs_syncblk(b);
 			dropblk(b);
 			nlog++;
 			b = mklogblk(a, blks[i++]);
@@ -504,7 +507,7 @@ gefs_compresslog(Arena *a)
 		b->logsz += 16;
 	}
 	finalize(b);
-	syncblk(b);
+	gefs_syncblk(b);
 
 	/*
 	 * now we have a valid freelist, and we can start
@@ -699,8 +702,8 @@ gefs_newblk(Tree *t, int ty)
 	Blk *b;
 
 	bp = gefs_blkalloc(ty, 0, 0);
-	b = malloc(sizeof(Blk), M_TEMP, M_WAITOK);
-	b->b = getblk(fs->dev, bp, Blksz, 0, INFSLP);
+	b = malloc(sizeof(Blk), M_TEMP, M_WAITOK|M_ZERO);
+	b->b = getblk(fs->dev, bp/DEV_BSIZE, Blksz, 0, INFSLP);
 	gefs_initblk(b, bp, t->memgen, ty);
 //	b->alloced = getcallerpc(&t);
 	return b;
@@ -919,57 +922,48 @@ gefs_epochend(int tid)
 #endif
 }
 
-void
-gefs_epochwait(void)
+int
+gefs_epochclean(void)
 {
 #ifdef NOTYET
+	ulong c, e, ge;
 	int i, delay;
-	ulong e, ge;
+	Limbo *p, *n;
+	Dlist *dl;
+	Blk *b;
+	Bfree *f;
+	Arena *a;
+	Qent qe;
 
+	if(rw_enter(&fs->epochlk, RW_WRITE | RW_NOSLEEP))
+		return 0;
 	delay = 0;
 Again:
+	c = agetl(&fs->nlimbo);
 	ge = agetl(&fs->epoch);
 	for(i = 0; i < agetl(&fs->nworker); i++){
 		e = agetl(&fs->lepoch[i]);
 		if((e & Eactive) && e != (ge | Eactive)){
+			if(c < fs->cmax/4){
+				unlock(&fs->epochlk);
+				return 0;
+			}
 			if(delay == 300)
 				fprint(2, "stalled epoch %lx [worker %d]\n", e, i);
 			sleep(delay++);
 			goto Again;
 		}
 	}
-#endif
-}
-
-void
-gefs_epochclean(void)
-{
-#ifdef NOTYET
-	ulong c, e, ge;
-	Limbo *p, *n;
-	Blk *b;
-	Bfree *f;
-	Arena *a;
-	Qent qe;
-	int i;
-
-	c = agetl(&fs->nlimbo);
-	ge = agetl(&fs->epoch);
-	for(i = 0; i < agetl(&fs->nworker); i++){
-		e = agetl(&fs->lepoch[i]);
-		if((e & Eactive) && e != (ge | Eactive)){
-			if(c < fs->cmax/4)
-				return;
-			epochwait();
-		}
-	}
-	epochwait();
 	p = aswapp(&fs->limbo[(ge+1)%3], nil);
 	aswapl(&fs->epoch, (ge+1)%3);
+	unlock(&fs->epochlk);
 
 	for(; p != nil; p = n){
 		n = p->next;
 		switch(p->op){
+		case DFclose:
+			gefs_closesnap((Tree*)p);
+			break;
 		case DFtree:
 			free(p);
 			break;
@@ -1003,12 +997,19 @@ gefs_epochclean(void)
 			dropblk(b);
 			qput(a->sync, qe);
 			break;
+		case DFdlist:
+			dl = (Dlist*)p;
+			freedl(dl);
+			free(dl, M_TEMP, sizeof(Dlist));
+			break;
 		default:
 			abort();
 		}
 		aincl(&fs->nlimbo, -1);
 	}
+	return 1;
 #endif
+	return 1;
 }
 
 void
@@ -1018,8 +1019,7 @@ gefs_enqueue(Blk *b)
 	bassert(b, b->bp.addr >= 0);
 	gefs_finalize(b);
 	printf("enqueue %llx type %d gen %lld\n", b->bp.addr, b->type, b->bp.gen);
-	if(ISSET(b->b->b_flags, B_BUSY))
-		bwrite(b->b);
+	gefs_syncblk(b);
 #ifdef NOTYET
 	Arena *a;
 	Qent qe;
@@ -1181,7 +1181,7 @@ gefs_runsync(int id, void *p)
 		case Qwrite:
 			tracex("qsyncb", qe.bp, qe.qgen, -1);
 			if(checkflag(qe.b, Bfreed, Bstatic) == 0)
-				syncblk(qe.b);
+				gefs_syncblk(qe.b);
 			dropblk(qe.b);
 			break;
 		default:

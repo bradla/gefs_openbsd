@@ -159,6 +159,7 @@ dumpval(Kvp *kv, int op, int flg)
 		switch(op){
 		case Orelink:
 		case Oreprev:
+		case Oincref:
 			printf("gen: %lld, dlbl: %d, dref: %d",
 				UNPACK64(kv->v.v), kv->v.v[8], kv->v.v[9]);
 			break;
@@ -169,8 +170,8 @@ dumpval(Kvp *kv, int op, int flg)
 			else{
 				printf("<tree ");
 				gefs_dump_bptr(t.bp);
-				printf(" [pred=%lld, succ=%lld, nref=%d, nlbl=%d]>",
-					t.pred, t.succ, t.nref, t.nlbl);
+				printf(" [pred=%lld, succ=%lld, base=%lld, nref=%d, nlbl=%d]>",
+					t.pred, t.succ, t.base, t.nref, t.nlbl);
 			}
 			break;
 		default:
@@ -217,6 +218,7 @@ gefs_dump_msg(Msg *m, int sharp)
 	[Owstat]	= "Owstat",
 	[Orelink]	= "Orelink",
 	[Oreprev]	= "Oreprev",
+	[Oincref]	= "Oincref",
 	};
 
 	if(m == nil){
@@ -306,7 +308,7 @@ gefs_rshowblk(Blk *b, int indent, int recurse)
 				gefs_dump_kvp(&kv, 1);
 				printf("\n");
 				bp = unpackbp(kv.v.v, kv.v.nv);
-				c = getblk(bp, 0);
+				c = gefs_getblk(bp, 0);
 				if(recurse)
 					gefs_rshowblk(c, indent + 1, 1);
 				dropblk(c);
@@ -351,7 +353,7 @@ gefs_dump_bp(Bptr bp, int recurse)
 {
 	Blk *b;
 
-	b = getblk(bp, GBnochk);
+	b = gefs_getblk(bp, GBnochk);
 	gefs_rshowblk(b, 0, recurse);
 	dropblk(b);
 }

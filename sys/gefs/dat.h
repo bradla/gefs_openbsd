@@ -164,6 +164,7 @@ extern char Enomem[];
 extern char Eattach[];
 extern char Enosnap[];
 extern char Esnap[];
+extern char Esnapr[];
 extern char Edir[];
 extern char Esyntax[];
 extern char Enouser[];
@@ -287,6 +288,7 @@ enum {
 	Owstat,		/* update kvp dirent */
 	Orelink,	/* rechain forwards */
 	Oreprev,	/* rechain backwards */
+	Oincref,	/* adjust refs on snap */
 	Nmsgtype,	/* maximum message type */
 };
 
@@ -469,8 +471,8 @@ struct Tree {
 	int	dirty;
 
 	/* on-disk */
-	int	nref;	/* number snapshots forked/after us */
-	int	nlbl;	/* number of labels referring to us */
+	int	nref;	/* number of forks */
+	int	nlbl;	/* number of labels */
 	int	ht;	/* height of the tree */
 	uint	flag;	/* flag set */
 	Bptr	bp;	/* block pointer of root */
@@ -568,10 +570,12 @@ struct Gefs {
 
 	struct rwlock	mutlk;
 	Along	nworker;
+
 	Along	epoch;
 	Along	lepoch[32];
 	Aptr	limbo[3]; /* Limbo* */
 	Along	nlimbo;
+	struct rwlock	epochlk;
 
 	Syncq	syncq[32];
 

@@ -20,7 +20,7 @@ avlcreate(int (*cmp)(Avl*, Avl*))
 {
 	Avltree *t;
 
-	t = malloc(sizeof(*t), M_TEMP, M_WAITOK);
+	t = malloc(sizeof(*t), M_TEMP, M_WAITOK|M_ZERO);
 	if(t == nil)
 		return nil;
 	return avlinit(t, cmp);
