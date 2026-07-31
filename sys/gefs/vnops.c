@@ -54,28 +54,43 @@ gefs_upsert(Mount *mnt, Msg *m, int nm)
 //	return m;
 //}
 //
-//static int
-//fsaccess(Fid *f, ulong fmode, int fuid, int fgid, int m)
-//{
-//	/* uid none gets only other permissions */
-//	if(f->permit)
-//		return 0;
-//	if(f->uid != noneid){
-//		if(f->uid == fuid)
-//			if((m & (fmode>>6)) == m)
-//				return 0;
-//		if(ingroup(f->uid, fgid))
-//			if((m & (fmode>>3)) == m)
-//				return 0;
-//	}
-//	if((m & fmode) == m){
-//		if((fmode & DMDIR) && (m == DMEXEC))
-//			return 0;
-//		if(!ingroup(f->uid, nogroupid))
-//			return 0;
-//	}
-//	return -1;
-//}
+
+int
+groupleader(int u, int g)
+{
+	return 1;
+}
+int
+ingroup(int u, int g)
+{
+	return 1;
+}
+
+int
+gefs_permok(Fid *f, ulong fmode, int fuid, int fgid, int m)
+{
+	return 0;
+#ifdef NOTYET
+	/* uid none gets only other permissions */
+	if(f->permit)
+		return 0;
+	if(f->uid != noneid){
+		if(f->uid == fuid)
+			if((m & (fmode>>6)) == m)
+				return 0;
+		if(ingroup(f->uid, fgid))
+			if((m & (fmode>>3)) == m)
+				return 0;
+	}
+	if((m & fmode) == m){
+		if((fmode & DMDIR) && (m == DMEXEC))
+			return 0;
+		if(!ingroup(f->uid, nogroupid))
+			return 0;
+	}
+	return -1;
+#endif
+}
 
 Dent*
 getdent(Mount *mnt, vlong pqid, Xdir *d)
@@ -485,9 +500,7 @@ gefs_open(void *v)
 			nexterror();
 		}
 		*ao = emalloc(sizeof(Amsg), 1);
-		qlock(&f->dent->trunclk);
 		f->dent->trunc = 1;
-		qunlock(&f->dent->trunclk);
 		aincl(&f->dent->ref, 1);
 		aincl(&f->mnt->ref, 1);
 		(*ao)->op = AOclear;
@@ -929,6 +942,265 @@ gefs_getattr(void *v)
 	return 0;
 }
 
+int
+gefs_va2mode(int m)
+{
+	return m & 0777;
+}
+
+int
+gefs_setattr(void *v)
+{
+	struct vop_setattr_args *ap = v;
+	struct vnode *vp = ap->a_vp;
+//	struct denode *dep = VTODE(ap->a_vp);
+	struct vattr *vap = ap->a_vap;
+//	struct ucred *cred = ap->a_cred;
+	int error = 0;
+	char *rnbuf, *opbuf, upbuf[Upksz];
+	char *p, /* *e,*/ *strs;
+	int op, nm, rename, mode;
+	Dent *de;
+	Msg mb[4];
+	Xdir n;
+	Tree *t;
+	Fid *f;
+	Key k;
+
+//	*ao = nil;
+	rename = 0;
+	f = vp->v_data;
+	rnbuf = emalloc(Kvmax, 1);
+	opbuf = emalloc(Kvmax, 1);
+	strs = emalloc(65536, 1);
+	de = f->dent;
+	rw_enter(&fs->mutlk, RW_WRITE);
+	while(f->dent->trunc)
+		rwsleep(&f->dent->truncrz, &fs->mutlk, IPL_NONE, "truncate", 0);
+	rw_enter(&de->lk, RW_WRITE);
+//	if(waserror()){
+//		wunlock(de);
+//		nexterror();
+//	}
+	if(de->gone){
+		error = EBADF;
+		goto Error;
+	}
+	if(de->d.qid.path & Qmagic){
+		error = EBADF;
+		goto Error;
+	}
+	if(!f->permit && (de->d.qid.path & Qmagic)){
+		error = EPERM;
+		goto Error;
+	}
+
+	t = agetp(&f->mnt->root);
+	n = de->d;
+	n.qid.vers++;
+	p = opbuf+1;
+	op = 0;
+
+//	if(d.qid.path != ~0 || d.qid.vers != ~0 || d.qid.type != 0xff || d.type != 0xffff || d.dev != ~0)
+//		error(Ewstatq);
+//	if(*d.name != '\0'){
+//		nulldir = 0;
+//		if(strlen(d.name) > Maxname)
+//			error(Elength);
+//		if(strcmp(d.name, de->name) != 0){
+//			rename = 1;
+//			if((e = okname(d.name)) != nil)
+//				error(e);
+//			if(walk1(t, f->dent->up, d.name, &old, &oldlen) == 0)
+//				error(Eexist);
+//			n.name = d.name;
+//		}
+//	}
+	if(vap->va_size != VNOVAL){
+		if(vap->va_size < 0 || (de->d.mode & GEFS_DMDIR) != 0){
+			error = EPERM;
+			goto Error;
+		}
+		if(vap->va_size != de->d.length){
+			if(vap->va_size < de->d.length){
+//				*ao = emalloc(sizeof(Amsg), 1);
+				de->trunc = 1;
+//				aincl(&de->ref, 1);
+//				aincl(&f->mnt->ref, 1);
+//				(*ao)->op = AOclear;
+//				(*ao)->mnt = f->mnt;
+//				(*ao)->qpath = f->qpath;
+//				(*ao)->off = d.length;
+//				(*ao)->end = f->dent->length;
+//				(*ao)->dent = de;
+			}
+			de->d.length = vap->va_size;
+			n.length = vap->va_size;
+			op |= Owsize;
+			PACK64(p, n.length);
+			p += 8;
+		}
+	}
+	if(vap->va_mode != VNOVAL){
+		mode = gefs_va2mode(vap->va_mode);
+		if((mode^de->d.mode) & GEFS_DMDIR){
+			error = EPERM;
+			goto Error;
+		}
+		if(mode & ~(GEFS_DMDIR|0777)){
+			error = EPERM;
+			goto Error;
+		}
+		if(mode != de->d.mode){
+			n.mode = mode;
+			n.qid.type = mode>>24;
+			op |= Owmode;
+			PACK32(p, n.mode);
+			p += 4;
+		}
+	}
+	if((vap->va_vaflags & VA_UTIMES_CHANGE) ||
+	    vap->va_atime.tv_nsec != VNOVAL ||
+	    vap->va_mtime.tv_nsec != VNOVAL){
+		n.mtime = vap->va_atime.tv_sec + vap->va_atime.tv_nsec*Nsec;
+		if(n.mtime != de->d.mtime){
+			op |= Owmtime;
+			PACK64(p, n.mtime);
+			p += 8;
+		}
+	}
+//	if(*d.uid != '\0'){
+//		if(strlen(d.uid) > Maxuname)
+//			error(Elength);
+//		rlock(&fs->userlk);
+//		u = name2user(d.uid);
+//		if(u == nil){
+//			runlock(&fs->userlk);
+//			error(Enouser);
+//		}
+//		n.uid = u->id;
+//		runlock(&fs->userlk);
+//		if(n.uid != de->uid){
+//			op |= Owuid;
+//			PACK32(p, n.uid);
+//			p += 4;
+//		}
+//	}
+//	if(*d.gid != '\0'){
+//		if(strlen(d.gid) > Maxuname)
+//			error(Elength);
+//		rlock(&fs->userlk);
+//		u = name2user(d.gid);
+//		if(u == nil){
+//			runlock(&fs->userlk);
+//			error(Enogrp);
+//		}
+//		n.gid = u->id;
+//		runlock(&fs->userlk);
+//		if(n.gid != de->gid){
+//			op |= Owgid;
+//			PACK32(p, n.gid);
+//			p += 4;
+//		}
+//	}
+//	if(*d.muid != '\0')
+//		error(Eperm);
+//	if(nulldir && rename == 0){
+//		*ao = emalloc(sizeof(Amsg), 1);
+//		(*ao)->op = AOsync;
+//		(*ao)->m = m;
+//		goto Noupdate;
+//	}
+	op |= Owmuid;
+	n.muid = f->uid;
+	PACK32(p, n.muid);
+	p += 4;
+
+	/* check permissions */
+	if(rename){
+		if(gefs_permok(f, f->dmode, f->duid, f->dgid, GEFS_DMWRITE) == -1){
+			error = EPERM;
+			goto Error;
+		}
+	}
+	if(op & Owsize){
+		if(gefs_permok(f, de->d.mode, de->d.uid, de->d.gid, GEFS_DMWRITE) == -1){
+			error = EPERM;
+			goto Error;
+		}
+	}
+	if(op & (Owmode|Owmtime)){
+		if(!f->permit && f->uid != de->d.uid && !groupleader(f->uid, de->d.gid)){
+			error = EPERM;
+			goto Error;
+		}
+	}
+	if(op & Owuid){
+		if(!f->permit){
+			error = EPERM;
+			goto Error;
+		}
+	}
+	if(op & Owgid){
+		if(!f->permit
+		&& !(f->uid == de->d.uid && ingroup(f->uid, n.gid))
+		&& !(groupleader(f->uid, de->d.gid) && groupleader(f->uid, n.gid))){
+			error = EPERM;
+			goto Error;
+		}
+	}
+	/* update directory entry */
+	nm = 0;
+	if(rename && !de->gone){
+		mb[nm].op = Oclobber;
+		mb[nm].p.k = de->k;
+		mb[nm].p.v.v = nil;
+		mb[nm].p.v.nv = 0;
+		nm++;
+	
+		mb[nm].op = Oinsert;
+		dir2kv(f->pqpath, &n, &mb[nm].p, rnbuf, sizeof(rnbuf));
+		k = mb[nm].p.k;
+		nm++;
+
+		if(de->d.qid.type & GEFS_QTDIR){
+			packsuper(upbuf, sizeof(upbuf), f->qpath);
+			mb[nm].op = Oinsert;
+			mb[nm].p.k.k = upbuf;
+			mb[nm].p.k.nk = Upksz;
+			mb[nm].p.v.v = mb[nm-1].p.k.k;
+			mb[nm].p.v.nv = mb[nm-1].p.k.nk;
+			nm++;
+		}
+		gefs_touch(f->dir, &mb[nm++]);
+	}else{
+		opbuf[0] = op;
+		mb[nm].op = Owstat;
+		mb[nm].p.k = de->k;
+		mb[nm].p.v.v = opbuf;
+		mb[nm].p.v.nv = p - opbuf;
+		nm++;
+	}
+	assert(nm <= nelem(mb));
+	gefs_upsert(f->mnt, mb, nm);
+
+	de->d = n;
+
+//Noupdate:
+	error = 0;
+Error:
+//	if(error != 0 && *ao != NULL){
+//		freemsg(*ao);
+//		*ao = NULL;
+//	}
+	free(rnbuf, M_TEMP, Kvmax);
+	free(opbuf, M_TEMP, Kvmax);
+	rw_exit(&de->lk);
+	rw_exit(&fs->mutlk);
+	return error;
+}
+
+
 Blk*
 gefs_readb(Tree *t, Fid *f, vlong o, vlong *fop)
 {
@@ -1116,7 +1388,7 @@ const struct vops gefs_vops = {
 	.vop_close	= gefs_close,
 	.vop_access	= gefs_access,
 	.vop_getattr	= gefs_getattr,
-	.vop_setattr	= (void *)eopnotsupp,
+	.vop_setattr	= gefs_setattr,
 	.vop_read	= gefs_read,
 	.vop_write	= gefs_write,
 	.vop_ioctl	= (void *)eopnotsupp,

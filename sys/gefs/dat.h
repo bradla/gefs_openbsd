@@ -130,8 +130,10 @@ enum {
 };
 
 enum {
-	Qdump	= 1ULL << 63,
-	Qctl	= ~0ULL,
+	Qmagic	= 1ULL << 63,
+	Qdump	= Qmagic,
+	Qctl,
+	Qstatus,
 };
 
 #define Zb (Bptr){-1, -1, -1}
@@ -655,7 +657,6 @@ struct Dent {
 	Key	k;
 	Xdir	d;
 	Dent	*next;
-	struct rwlock	trunclk;
 	char	truncrz;
 	vlong	up;
 	Along	ref;
