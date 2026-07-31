@@ -78,6 +78,7 @@ Mount*	gefs_getmount(char*);
 void	gefs_clunkmount(Mount*);
 Dent*	getdent(Mount*, vlong, Xdir*);
 void	clunkdent(Mount*, Dent*);
+void	gefs_touch(Dent*, Msg*);
 
 Tree*	gefs_updatesnap(Tree*, char*, int);
 void	gefs_tagsnap(Tree*, char*, int);
@@ -101,7 +102,7 @@ void	setval(Blk*, Kvp*);
 Conn*	newconn(int, int, int);
 void	putconn(Conn*);
 
-void	gefs_btupsert(Tree*, Msg*, int);
+int	gefs_btupsert(Tree*, Msg*, int);
 int	btlookup(Tree*, Key*, Kvp*, char*, int);
 void	btnewscan(Scan*, char*, int);
 int	btenter(Tree*, Scan*);

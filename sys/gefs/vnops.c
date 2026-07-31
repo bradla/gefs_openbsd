@@ -21,7 +21,7 @@ const char zeroblock[Blksz];
 const struct vops gefs_vops;
 
 
-void
+int
 gefs_upsert(Mount *mnt, Msg *m, int nm)
 {
 	Tree *r;
@@ -33,11 +33,7 @@ gefs_upsert(Mount *mnt, Msg *m, int nm)
 		r = gefs_updatesnap(r, mnt->name, mnt->flag);
 		aswapp(&mnt->root, r);
 	}
-	printf("upsert %s: pre  root %llx gen %lld memgen %lld snap %llx\n",
-	    mnt->name, r->bp.addr, r->gen, r->memgen, fs->snap.bp.addr);
-	gefs_btupsert(r, m, nm);
-	printf("upsert %s: post root %llx gen %lld memgen %lld snap %llx\n",
-	    mnt->name, r->bp.addr, r->gen, r->memgen, fs->snap.bp.addr);
+	return gefs_btupsert(r, m, nm);
 }
 
 //
@@ -438,7 +434,7 @@ gefs_open(void *v)
 	if((f->qpath & Qdump) != 0){
 		filldumpdir(&d);
 	}else{
-		if(!btlookup(t, f->dent, &kv, buf, sizeof(buf)))
+		if(btlookup(t, &f->dent->k, &kv, buf, sizeof(buf)) != 0)
 			error(Esrch);
 		kv2dir(&kv, &d);
 	}
@@ -537,82 +533,95 @@ gefs_open(void *v)
 	return 0;
 }
 
+void
+gefs_touch(Dent *de, Msg *msg)
+{
+	rw_enter(&de->lk, RW_WRITE);
+	de->d.qid.vers++;
+	msg->op = Owstat;
+	msg->p.k = de->k;
+	msg->p.v.v = "\0";
+	msg->p.v.nv = 1;
+	rw_exit(&de->lk);
+}
+
 int
-gefs_create1(void *v)
+gefs_create(void *v)
 {
 	struct vop_create_args *ap = v;
 	struct vnode *dvp = ap->a_dvp;
 	struct vnode **vpp = ap->a_vpp;
 	struct componentname *cnp = ap->a_cnp;
-	int mkdir, e;
-	char *p, buf[Kvmax], upkbuf[Keymax], upvbuf[Inlmax], name[Keymax];
-	int nm, duid, dgid, dmode;
+	struct vattr *vap = ap->a_vap;
+	/*
+	 * upstream sizes upvbuf by Inlmax; it only ever holds a
+	 * dirent key, and kernel stacks are too small to be sloppy.
+	 */
+	char *p, buf[Kvmax], upkbuf[Keymax], upvbuf[Maxent], name[Keymax];
+	int nm, duid, dgid, dmode, perm, e;
 	Dent *de;
-//	vlong oldlen;
-//	Qid old;
 	Msg mb[3];
 	Fid *f;
 	Xdir d;
 
 printf("create!\n");
-mkdir = 0;
-//	if((e = okname(m->name)) != nil)
-//		error(e);
-//	if(m->perm & (DMMOUNT|DMAUTH))
-//		error(Ebotch);
-//	if(m->perm & ~(DMDIR|DMAPPEND|DMEXCL|DMTMP|0777))
-//		error(Ewstatb);
+	/*
+	 * the 9p permission word that upstream gets in the Tcreate
+	 * message; the mode arrives already masked by the umask.
+	 */
+	perm = vap->va_mode & 0777;
+	if(vap->va_type == VDIR)
+		perm |= GEFS_DMDIR;
+
+	qlock(&fs->mutlk);
 	f = dvp->v_data;
-	rw_enter(&f->lk, RW_READ);
-//	if(waserror()){
-//		wunlock(f);
-//		nexterror();
-//	}
-//	if(f->mode != -1)
-//		error(Einuse);
+	rw_enter(&f->lk, RW_WRITE);
 	de = f->dent;
-//	if(walk1(agetp(&f->mnt->root), f->qpath, m->name, &old, &oldlen) == 0)
-//		error(Eexist);
+	/*
+	 * upstream walks the directory here to reject an existing
+	 * name; we can't be called unless gefs_lookup already came
+	 * up empty and returned EJUSTRETURN.
+	 */
 	rw_enter(&de->lk, RW_READ);
-//	if(waserror()){
-//		runlock(de);
-//		nexterror();
-//	}
-//	if(fs->nextqid >= Qdump)
-//		error(Enoqid);
-//	if(de->gone)
-//		error(Ephase);
-//	if((de->mode & DMDIR) == 0)
-//		error(Ecdir);
-//	if(fsaccess(f, de->mode, de->uid, de->gid, DMWRITE) == -1)
-//		error(Eperm);
+	if(fs->nextqid >= Qdump){
+		e = ENOSPC;
+		goto error;
+	}
+	if(de->gone){
+		e = EINVAL;
+		goto error;
+	}
+	if((de->d.mode & GEFS_DMDIR) == 0){
+		e = ENOTDIR;
+		goto error;
+	}
+	/* the permission check waits until gefs_access is real */
 	duid = de->d.uid;
 	dgid = de->d.gid;
 	dmode = de->d.mode;
-//	poperror();
 	rw_exit(&de->lk);
 
 	nm = 0;
 	d.flag = 0;
 	d.qid.type = 0;
-//	if(m->perm & DMDIR)
-//		d.qid.type |= GEFS_QTDIR;
-//	if(m->perm & DMAPPEND)
-//		d.qid.type |= GEFS_QTAPPEND;
-//	if(m->perm & DMEXCL)
-//		d.qid.type |= GEFS_QTEXCL;
-//	if(m->perm & DMTMP)
-//		d.qid.type |= GEFS_QTTMP;
+	if(perm & GEFS_DMDIR)
+		d.qid.type |= GEFS_QTDIR;
+	if(perm & GEFS_DMAPPEND)
+		d.qid.type |= GEFS_QTAPPEND;
+	if(perm & GEFS_DMEXCL)
+		d.qid.type |= GEFS_QTEXCL;
+	if(perm & GEFS_DMTMP)
+		d.qid.type |= GEFS_QTTMP;
 	d.qid.path = fs->nextqid++;
 	d.qid.vers = 0;
-//	d.mode = m->perm;
-//	if(m->perm & DMDIR)
-//		d.mode &= ~0777 | de->mode & 0777;
-//	else
-//		d.mode &= ~0666 | de->mode & 0666;
+	d.mode = perm;
+	if(perm & GEFS_DMDIR)
+		d.mode &= ~0777 | (dmode & 0777);
+	else
+		d.mode &= ~0666 | (dmode & 0666);
 	snprintf(name, sizeof(name), "%.*s", (int)cnp->cn_namelen, cnp->cn_nameptr);
 	d.name = name;
-	d.atime = 0; //nsec();
+	d.atime = 0;	/* TODO: nsec() */
 	d.mtime = d.atime;
 	d.length = 0;
 	d.uid = f->uid;
@@ -623,7 +632,7 @@ mkdir = 0;
 	dir2kv(f->qpath, &d, &mb[nm].p, buf, sizeof(buf));
 	nm++;
 
-	if(mkdir){
+	if(perm & GEFS_DMDIR){
 		mb[nm].op = Oinsert;
 		p = packsuper(upkbuf, sizeof(upkbuf), d.qid.path);
 		mb[nm].p.k.k = upkbuf;
@@ -633,21 +642,13 @@ mkdir = 0;
 		mb[nm].p.v.nv = p - upvbuf;
 		nm++;
 	}
-//	gefs_touch(f->dent, &mb[nm++]);
+	gefs_touch(f->dent, &mb[nm++]);
 	assert(nm <= nelem(mb));
 	gefs_upsert(f->mnt, mb, nm);
 
-//	if(m->mode & ORCLOSE){
-//		f->rclose = emalloc(sizeof(Amsg), 1);
-//		if(waserror()){
-//			free(f->rclose);
-//			f->rclose = nil;
-//			nexterror();
-//		}
-//	}
 	if((e = VFS_VGET(dvp->v_mount, d.qid.path, vpp)) != 0){
 		*vpp = nil;
-		goto Out;
+		goto ecreate;
 	}
 	de = getdent(f->mnt, f->qpath, &d);
 	clunkdent(f->mnt, f->dent);
@@ -657,14 +658,7 @@ mkdir = 0;
 	f->duid = duid;
 	f->dgid = dgid;
 	f->dmode = dmode;
-//	f->mode = mode2bits(m->mode);
-//	if(m->mode & ORCLOSE)
-//		poperror();	/* free(f->rclose) */
 
-	rw_exit(&f->lk);
-//	poperror();
-//	putfid(f);
-//	poperror();
 	if((cnp->cn_flags & SAVESTART) == 0)
 		pool_put(&namei_pool, cnp->cn_pnbuf);
 	(*vpp)->v_data = f;
@@ -672,19 +666,16 @@ mkdir = 0;
 		(*vpp)->v_type = VDIR;
 	else
 		(*vpp)->v_type = VREG;
-Out:
-	return 0;
-}
-
-int
-gefs_create(void *v)
-{
-	int r;
-
-	qlock(&fs->mutlk);
-	r = gefs_create1(v);
+	rw_exit(&f->lk);
 	qunlock(&fs->mutlk);
-	return r;
+	return 0;
+
+error:
+	rw_exit(&de->lk);
+ecreate:
+	rw_exit(&f->lk);
+	qunlock(&fs->mutlk);
+	return e;
 }
 
 int
@@ -744,6 +735,184 @@ gefs_access(void *v)
 }
 
 int
+gefs_writeb(Fid *f, Msg *m, Bptr *ret, struct uio *uio, vlong o, vlong n, vlong sz)
+{
+	char buf[Kvmax];
+	vlong fb, fo;
+	Blk *b, *t;
+	int seq;
+	Tree *r;
+	Bptr bp;
+	Kvp kv;
+
+	fb = o & ~(Blksz-1);
+	fo = o & (Blksz-1);
+
+	m->p.k.k[0] = Kdat;
+	PACK64(m->p.k.k+1, f->qpath);
+	PACK64(m->p.k.k+9, fb);
+
+	if(fo+n >= Blksz)
+		seq = 1;
+	else
+		seq = 0;
+	r = agetp(&f->mnt->root);
+	b = newdblk(r, f->qpath, seq);
+//	if(waserror()){
+//		freeblk(r, b);
+//		dropblk(b);
+//		nexterror();
+//	}
+	t = nil;
+	r = agetp(&f->mnt->root);
+	if(btlookup(r, &m->p.k, &kv, buf, sizeof(buf)) == 0){
+		bp = unpackbp(kv.v.v, kv.v.nv);
+		if(fb < sz && (fo != 0 || n != Blksz)){
+			t = gefs_getblk(bp, GBraw);
+			if(t == nil){
+				gefs_freeblk(r, b);
+				gefs_dropblk(b);
+				return -1;
+			}
+			memcpy(b->b->b_data, t->b->b_data, Blksz);
+			dropblk(t);
+		}
+	}
+	if(fo+n > Blksz)
+		n = Blksz-fo;
+	uiomove(b->b->b_data + fo, n, uio);
+	if(t == nil){
+		if(fo > 0)
+			memset(b->b->b_data, 0, fo);
+		if(fo+n < Blksz)
+			memset(b->b->b_data+fo+n, 0, Blksz-fo-n);
+	}
+	gefs_enqueue(b);
+//	poperror();
+
+	packbp(m->p.v.v, m->p.v.nv, &b->bp);
+	*ret = b->bp;
+	dropblk(b);
+	return n;
+}
+
+int
+gefs_write(void *v)
+{
+	char *p, *kbuf, *vbuf, sbuf[Wstatmax];
+	struct vop_write_args *ap = v;
+	struct vnode *vp = ap->a_vp;
+	struct uio *uio = ap->a_uio;
+	Fid *f = vp->v_data;
+	int e;
+
+	vlong n, o, c, w, nkv;
+	ulong msz;
+	int i, j;
+	Bptr *bp;
+	Msg *kv;
+	Tree *t;
+
+	if(agetl(&fs->rdonly))
+		return EPERM;
+	/*
+	 * one message per block we may touch, plus one
+	 * for the wstat that updates the length; the
+	 * write may start unaligned, so it can span one
+	 * more block than its size suggests.
+	 *
+	 * allocated before we take the mutlk, so that a
+	 * big write doesn't stall every other mutation
+	 * while we wait on memory.
+	 */
+	nkv = howmany(uio->uio_resid, Blksz) + 2;
+	msz = nkv*(sizeof(Msg) + sizeof(Bptr) + Offksz + Ptrsz);
+	kv = emalloc(msz, 0);
+	bp = (Bptr*)(kv + nkv);
+	kbuf = (char*)(bp + nkv);
+	vbuf = kbuf + nkv*Offksz;
+	qlock(&fs->mutlk);
+	rw_enter(&f->lk, RW_WRITE);
+	while(f->dent->trunc)
+		rwsleep(&f->dent->truncrz, &fs->mutlk, IPL_NONE, "truncate", 0);
+	rw_enter(&f->dent->lk, RW_WRITE);
+	if(f->dent->gone){
+		e = EINVAL;
+		goto error;
+	}
+
+	w = 0;
+	o = uio->uio_offset;
+	c = uio->uio_resid;
+	if(o < 0 || o >= (1ULL<<63) - c){
+		e = ENOSPC;
+		goto error;
+	}
+	if(ap->a_ioflag & IO_APPEND)
+		o = f->dent->d.length;
+	t = agetp(&f->mnt->root);
+	for(i = 0; c != 0; i++){
+		assert(i < nkv);
+		assert(i == 0 || o%Blksz == 0);
+		kv[i].op = Oinsert;
+		kv[i].p.k.k = kbuf + i*Offksz;
+		kv[i].p.k.nk = Offksz;
+		kv[i].p.v.v = vbuf + i*Ptrsz;
+		kv[i].p.v.nv = Ptrsz;
+		n = gefs_writeb(f, &kv[i], &bp[i], uio, o, c, f->dent->d.length);
+		if(n == -1){
+			e = EIO;
+			goto ewrite;
+		}
+		w += n;
+		o += n;
+		c -= n;
+	}
+
+	p = sbuf;
+	kv[i].op = Owstat;
+	kv[i].p.k = f->dent->k;
+	*p++ = 0;
+	if(o > f->dent->d.length){ 
+		sbuf[0] |= Owsize;
+		PACK64(p, o);
+		p += 8;
+		f->dent->d.length = o;
+	}
+	sbuf[0] |= Owmtime;
+	f->dent->d.mtime = 0; //nsec();
+	PACK64(p, f->dent->d.mtime);
+	p += 8;
+	sbuf[0] |= Owmuid;
+	PACK32(p, f->uid);
+	p += 4;
+
+	kv[i].p.v.v = sbuf;
+	kv[i].p.v.nv = p - sbuf;
+	if(gefs_upsert(f->mnt, kv, i+1) != 0){
+		e = EIO;
+		goto ewrite;
+	}
+
+	rw_exit(&f->dent->lk);
+	rw_exit(&f->lk);
+	qunlock(&fs->mutlk);
+	free(kv, M_TEMP, msz);
+	return 0;
+
+ewrite:
+	if(!fs->rdonly)
+		for(j = 0; j < i; j++)
+			gefs_freebp(t, bp[j]);
+error:
+	rw_exit(&f->dent->lk);
+	rw_exit(&f->lk);
+	qunlock(&fs->mutlk);
+	free(kv, M_TEMP, msz);
+	return e;
+}
+
+int
 gefs_getattr(void *v)
 {
 	struct vop_getattr_args *ap = v;
@@ -769,7 +938,6 @@ gefs_readb(Tree *t, Fid *f, vlong o, vlong *fop)
 	Key k;
 	Kvp kv;
 
-	printf("gefs readb\n");
 	fb = o & ~(Blksz-1);
 	*fop = o & (Blksz-1);
 
@@ -950,7 +1118,7 @@ const struct vops gefs_vops = {
 	.vop_getattr	= gefs_getattr,
 	.vop_setattr	= (void *)eopnotsupp,
 	.vop_read	= gefs_read,
-	.vop_write	= (void *)eopnotsupp,//gefs_write,
+	.vop_write	= gefs_write,
 	.vop_ioctl	= (void *)eopnotsupp,
 	.vop_kqfilter	= (void *)eopnotsupp,
 	.vop_revoke	= vop_generic_revoke,

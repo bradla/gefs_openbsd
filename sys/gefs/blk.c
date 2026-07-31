@@ -142,14 +142,18 @@ int
 gefs_rawio(Blk *b, int rw)
 {
 	struct buf *bp;
+	int s;
 
 	bp = b->b;
 	bp->b_dev = fs->dev->v_rdev;
 	bp->b_blkno = b->bp.addr / DEV_BSIZE;
 	bp->b_bcount = Blksz;
 	bp->b_resid = Blksz;
-	if(rw == B_WRITE)
+	if(rw == B_WRITE && bp->b_vp != NULL){
+		s = splbio();
 		bp->b_vp->v_numoutput++;
+		splx(s);
+	}
 	CLR(bp->b_flags, B_READ | B_WRITE | B_DONE | B_ERROR | B_EINTR);
 	SET(bp->b_flags, B_BUSY | B_RAW | rw);
 	VOP_STRATEGY(fs->dev, bp);
@@ -682,17 +686,15 @@ gefs_initblk(Blk *b, vlong bp, vlong gen, int ty)
 Blk*
 gefs_newdblk(Tree *t, vlong hint, int seq)
 {
-#ifdef NOTYET
 	vlong bp;
 	Blk *b;
 
 	bp = gefs_blkalloc(Tdat, hint, seq);
-	b = cachepluck();
-	initblk(b, bp, t->memgen, Tdat);
-	b->alloced = getcallerpc(&t);
+	b = malloc(sizeof(Blk), M_TEMP, M_WAITOK|M_ZERO);
+	b->ref = 1;
+	b->b = getblk(fs->dev, bp/DEV_BSIZE, Blksz, 0, INFSLP);
+	gefs_initblk(b, bp, t->memgen, Tdat);
 	return b;
-#endif
-	return NULL;
 }
 
 Blk*
@@ -703,9 +705,9 @@ gefs_newblk(Tree *t, int ty)
 
 	bp = gefs_blkalloc(ty, 0, 0);
 	b = malloc(sizeof(Blk), M_TEMP, M_WAITOK|M_ZERO);
+	b->ref = 1;
 	b->b = getblk(fs->dev, bp/DEV_BSIZE, Blksz, 0, INFSLP);
 	gefs_initblk(b, bp, t->memgen, ty);
-//	b->alloced = getcallerpc(&t);
 	return b;
 }
 

@@ -100,7 +100,7 @@ getdl(vlong gen, vlong bgen)
 	k.nk = sizeof(kbuf);
 
 	/* load up existing dlist */
-	if(btlookup(&fs->snap, &k, &kv, kvbuf, sizeof(kvbuf))){
+	if(btlookup(&fs->snap, &k, &kv, kvbuf, sizeof(kvbuf)) == 0){
 		kv2dlist(&kv, dl);
 		goto Found;
 	}

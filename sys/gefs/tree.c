@@ -1265,7 +1265,7 @@ fastupsert(Tree *t, Blk *b, Msg *msg, int nmsg)
 }
 	
 
-void
+int
 gefs_btupsert(Tree *t, Msg *msg, int nmsg)
 {
 	int i, npath, npull, dh, sz, height, degen;
@@ -1295,7 +1295,7 @@ Again:
 	if(npull == 0 && b->type == Tpivot && b->nval > 1 && !filledbuf(b, nmsg, sz)){
 		fastupsert(t, b, msg, nmsg);
 //		poperror();
-		return;
+		return 0;
 	}
 	/*
 	 * The tree can grow in height by 1 when we
@@ -1377,6 +1377,7 @@ Again:
 		tracem("short pull");
 		goto Again;
 	}
+	return 0;
 }
 
 Blk*
