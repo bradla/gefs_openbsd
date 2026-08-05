@@ -559,13 +559,9 @@ gefs_touch(Dent *de, Msg *msg)
 }
 
 int
-gefs_create(void *v)
+gefs_create1(struct vnode *dvp, struct vnode **vpp,
+    struct componentname *cnp, struct vattr *vap, int isdir)
 {
-	struct vop_create_args *ap = v;
-	struct vnode *dvp = ap->a_dvp;
-	struct vnode **vpp = ap->a_vpp;
-	struct componentname *cnp = ap->a_cnp;
-	struct vattr *vap = ap->a_vap;
 	/*
 	 * upstream sizes upvbuf by Inlmax; it only ever holds a
 	 * dirent key, and kernel stacks are too small to be sloppy.
@@ -577,13 +573,12 @@ gefs_create(void *v)
 	Fid *f;
 	Xdir d;
 
-printf("create!\n");
 	/*
 	 * the 9p permission word that upstream gets in the Tcreate
 	 * message; the mode arrives already masked by the umask.
 	 */
 	perm = vap->va_mode & 0777;
-	if(vap->va_type == VDIR)
+	if(vap->va_type == VDIR || isdir)
 		perm |= GEFS_DMDIR;
 
 	qlock(&fs->mutlk);
@@ -689,6 +684,30 @@ ecreate:
 	rw_exit(&f->lk);
 	qunlock(&fs->mutlk);
 	return e;
+}
+
+int
+gefs_create(void *v)
+{
+	struct vop_create_args *ap = v;
+	struct vnode *dvp = ap->a_dvp;
+	struct vnode **vpp = ap->a_vpp;
+	struct componentname *cnp = ap->a_cnp;
+	struct vattr *vap = ap->a_vap;
+
+	return gefs_create1(dvp, vpp, cnp, vap, 0);
+}
+
+int
+gefs_mkdir(void *v)
+{
+	struct vop_mkdir_args *ap = v;
+	struct vnode *dvp = ap->a_dvp;
+	struct vnode **vpp = ap->a_vpp;
+	struct componentname *cnp = ap->a_cnp;
+	struct vattr *vap = ap->a_vap;
+
+	return gefs_create1(dvp, vpp, cnp, vap, 1);
 }
 
 int
@@ -1398,7 +1417,7 @@ const struct vops gefs_vops = {
 	.vop_remove	= (void *)eopnotsupp,
 	.vop_link	= (void *)eopnotsupp,
 	.vop_rename	= (void *)eopnotsupp,
-	.vop_mkdir	= (void *)eopnotsupp,
+	.vop_mkdir	= gefs_mkdir,
 	.vop_rmdir	= (void *)eopnotsupp,
 	.vop_symlink	= (void *)eopnotsupp,
 	.vop_readdir	= gefs_readdir,
