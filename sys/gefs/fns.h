@@ -197,6 +197,7 @@ char*	unpackstr(char*, char*, char**);
 Chan*	gefs_mkchan(int);
 void*	gefs_chrecv(Chan*);
 void	gefs_chsend(Chan*, void*);
+void	gefs_freeamsg(Amsg*);
 void	runfs(int, void*);
 void	runmutate(int, void*);
 void	runread(int, void*);

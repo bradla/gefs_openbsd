@@ -711,6 +711,108 @@ gefs_mkdir(void *v)
 }
 
 int
+gefs_remove(void *v)
+{
+	struct vop_remove_args *ap = v;
+	struct vnode *vp = ap->a_vp;
+//	char *e;
+	char *buf;
+	int nm, error;
+	Msg mb[3];
+	Amsg *am;
+	Tree *t;
+	Kvp kv;
+	Fid *f;
+
+	f = vp->v_data;
+	t = agetp(&f->mnt->root);
+	nm = 0;
+	am = NULL;
+	buf = malloc(Kvmax, M_TEMP, M_WAITOK|M_ZERO);
+	rw_enter(&f->lk, RW_WRITE);
+//	gefs_clunkfid(f, ao);
+	if(agetl(&fs->rdonly))
+		error(Erdonly);
+	while(f->dent->trunc)
+		rwsleep(&f->dent->truncrz, &fs->mutlk, IPL_NONE, "truncate", 0);
+	rw_enter(&f->dent->lk, RW_WRITE);
+//	if(waserror()){
+//		wunlock(f->dent);
+//		wunlock(f);
+//		putfid(f);
+//		freeamsg(*ao);
+//		*ao = nil;
+//		nexterror();
+//	}
+	if(!f->permit && f->dent->d.qid.path & Qmagic){
+		error = EPERM;
+		goto Error;
+	}
+	if(f->dent->gone){
+		error = EEXIST;
+		goto Error;
+	}
+	/*
+	 * we need a double check that the file is in the tree
+	 * here, because the walk to the fid is done in a reader
+	 * proc that can look it up in a stale version of the
+	 * tree, while we clunk the dent in the mutator proc.
+	 *
+	 * this means we can theoretically get some deletions
+	 * of files that are already gone.
+	 */
+	if(!btlookup(t, &f->dent->k, &kv, buf, sizeof(buf)))
+		error(Ephase);
+//	if((e = candelete(f)) != nil)
+//		error(e);
+//	if(fsaccess(f, f->dmode, f->duid, f->dgid, DMWRITE) == -1)
+//		error(Eperm);
+
+//	gefs_freeamsg(*ao);
+	am = nil;
+
+	mb[nm].op = Odelete;
+	mb[nm].p.k = f->dent->k;
+	mb[nm].p.v.v = nil;
+	mb[nm].p.v.nv = 0;
+	nm++;
+	if(f->dent->d.qid.type & GEFS_QTDIR){
+		packsuper(buf, sizeof(buf), f->qpath);
+		mb[nm].op = Oclobber;
+		mb[nm].p.k.k = buf;
+		mb[nm].p.k.nk = Upksz;
+		mb[nm].p.v.nv = 0;
+		nm++;
+	}else{
+		am = emalloc(sizeof(Amsg), 1);
+		aincl(&f->mnt->ref, 1);
+		am->op = AOclear;
+		am->mnt = f->mnt;
+		am->qpath = f->qpath;
+		am->off = 0;
+		am->end = f->dent->d.length;
+		am->dent = nil;
+	}
+	gefs_touch(f->dir, &mb[nm++]);
+	assert(nm <= nelem(mb));
+	gefs_upsert(f->mnt, mb, nm);
+	f->dent->gone = 1;
+	rw_exit(&f->dent->lk);
+	rw_exit(&f->lk);
+	free(buf, M_TEMP, Kvmax);
+	if(am != nil)
+		gefs_chsend(fs->admchan, am);
+	return 0;
+Error:
+	rw_exit(&f->dent->lk);
+	rw_exit(&f->lk);
+//	putfid(f);
+	gefs_freeamsg(am);
+	free(buf, M_TEMP, Kvmax);
+	return error;
+}
+
+int
 gefs_close(void *v)
 {
 	struct vop_close_args *ap = v;
@@ -1414,7 +1516,7 @@ const struct vops gefs_vops = {
 	.vop_kqfilter	= (void *)eopnotsupp,
 	.vop_revoke	= vop_generic_revoke,
 	.vop_fsync	= nullop,
-	.vop_remove	= (void *)eopnotsupp,
+	.vop_remove	= gefs_remove,
 	.vop_link	= (void *)eopnotsupp,
 	.vop_rename	= (void *)eopnotsupp,
 	.vop_mkdir	= gefs_mkdir,
