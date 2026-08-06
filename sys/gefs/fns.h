@@ -62,7 +62,7 @@ void	gefs_syncblk(Blk*);
 void	gefs_enqueue(Blk*);
 void	epochstart(int);
 void	epochend(int);
-int	epochclean(void);
+int	gefs_epochclean(void);
 void	gefs_limbo(int op, Limbo*);
 void	gefs_freeblk(Tree*, Blk*);
 void	gefs_freebp(Tree*, Bptr);
@@ -76,8 +76,8 @@ void	gefs_finalize(Blk*);
 int	gefs_sync(struct mount *, int, int, struct ucred *, struct proc *);
 Mount*	gefs_getmount(char*);
 void	gefs_clunkmount(Mount*);
-Dent*	getdent(Mount*, vlong, Xdir*);
-void	clunkdent(Mount*, Dent*);
+Dent*	gefs_getdent(Mount*, vlong, Xdir*);
+void	gefs_clunkdent(Mount*, Dent*);
 void	gefs_touch(Dent*, Msg*);
 
 Tree*	gefs_updatesnap(Tree*, char*, int);
@@ -101,7 +101,7 @@ void	setval(Blk*, Kvp*);
 
 Conn*	newconn(int, int, int);
 void	putconn(Conn*);
-
+int	gefs_upsert(Mount*, Msg*, int);
 int	gefs_btupsert(Tree*, Msg*, int);
 int	btlookup(Tree*, Key*, Kvp*, char*, int);
 void	btnewscan(Scan*, char*, int);
@@ -194,17 +194,17 @@ Tree*	unpacktree(Tree*, char*, int);
 int	gefs_unpacksb(Gefs*, char*, int);
 char*	unpackstr(char*, char*, char**);
 
-Chan*	mkchan(int);
-void*	chrecv(Chan*);
-void	chsend(Chan*, void*);
-int	chsendnb(Chan*, void*, int);
+Chan*	gefs_mkchan(int);
+void*	gefs_chrecv(Chan*);
+void	gefs_chsend(Chan*, void*);
 void	runfs(int, void*);
 void	runmutate(int, void*);
 void	runread(int, void*);
 void	runcons(int, void*);
 void	runtasks(int, void*);
 void	runsync(int, void*);
-void	runsweep(int, void*);
+int	gefs_syncfs(void);
+void	gefs_sweep(void*);
 void	runsnap(int, void*);
 
 /* fuzzing and testing */

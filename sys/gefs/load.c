@@ -16,6 +16,7 @@
 #include <sys/disk.h>
 #include <sys/dkio.h>
 #include <sys/stdint.h>
+#include <sys/kthread.h>
 
 #include "u.h"
 #include "avl.h"
@@ -33,6 +34,12 @@ gefs_rangecmp(Avl *a, Avl *b)
 	if(((Arange*)a)->off > ((Arange*)b)->off)
 		return 1;
 	return 0;
+}
+
+int
+gefs_sync(struct mount *mp, int wait, int stall, struct ucred *cred, struct proc *p)
+{
+	return gefs_syncfs();
 }
 
 int
@@ -89,141 +96,6 @@ gefs_loadarena(Arena *a, Bptr hd)
 }
 
 int
-gefs_sync(struct mount *mp, int wait, int stall, struct ucred *cred, struct proc *p)
-{
-	Mount *mnt;
-	Arena *a;
-	Dlist *dl;
-	Tree *r;
-	int i;
-
-	qlock(&fs->synclk);
-//	if(waserror()){
-//		fprint(2, "failed to sync: %s\n", errmsg());
-//		aincl(&fs->rdonly, 1);
-//		qunlock(&fs->synclk);
-//		nexterror();
-//	}
-
-	/*
-	 * Wait for data that we're syncing to hit disk
-	 */
-	tracem("flush1");
-//	wrbarrier();
-	/*
-	 * pass 0: Update all open snapshots, and
-	 *  pack the blocks we want to sync. Snap
-	 *  while holding the write lock, and then
-	 *  wait until all the blocks they point at
-	 *  have hit disk; once they're on disk, we
-	 *  can take a consistent snapshot.
-         */
-	dl = emalloc(sizeof(Dlist), 1);
-	qlock(&fs->mutlk);
-//	epochstart(id);
-//	if(waserror()){
-//		free(dl);
-//		epochend(id);
-//		aincl(&fs->rdonly, 1);
-//		qunlock(&fs->mutlk);
-//		nexterror();
-//	}
-	tracem("packb");
-
-	for(mnt = agetp(&fs->mounts); mnt != nil; mnt = mnt->next){
-		r = agetp(&mnt->root);
-		r = gefs_updatesnap(r, mnt->name, mnt->flag);
-		aswapp(&mnt->root, r);
-	}
-
-	/*
-	 * Now that we've updated the snaps, we can sync the
-	 * dlist; the snap tree will not change from here.
-	 */
-	gefs_dlsync();
-	*dl = fs->snapdl;
-	fs->snapdl.hd = Zb;
-	fs->snapdl.tl = Zb;
-	fs->snapdl.ins = nil;
-	traceb("syncdl.dl", dl->hd);
-	traceb("syncdl.rb", fs->snap.bp);
-	for(i = 0; i < fs->narena; i++){
-		a = &fs->arenas[i];
-		qlock(&a->lk);
-		/*
-		 * because the log uses preallocated
-		 * blocks, we need to write the log
-		 * block out synchronously, or it may
-		 * get reused.
-		 */
-		logbarrier(a, agetv(&fs->qgen));
-		flushlog(a);
-
-		packarena(a->h0->data, Blksz, a);
-		packarena(a->h1->data, Blksz, a);
-		gefs_finalize(a->h0);
-		gefs_finalize(a->h1);
-		fs->arenabp[i] = a->h0->bp;
-		qunlock(&a->lk);
-	}
-	assert(fs->snapdl.hd.addr == -1);
-	traceb("packsb.rb", fs->snap.bp);
-	packsb(fs->sb0->b->b_data, Blksz, fs);
-	packsb(fs->sb1->b->b_data, Blksz, fs);
-	gefs_finalize(fs->sb0);
-	gefs_finalize(fs->sb1);
-	fs->snap.dirty = 0;
-//	epochend(id);
-	qunlock(&fs->mutlk);
-//	poperror();
-
-	/*
-	 * pass 1: sync block headers; if we crash here,
-	 *  the block footers are consistent, and we can
-	 *  use them.
-	 */
-	tracem("arenas0");
-	for(i = 0; i < fs->narena; i++)
-		gefs_enqueue(fs->arenas[i].h0);
-//	wrbarrier();
-
-	/*
-	 * pass 2: sync superblock; we have a consistent
-	 * set of block headers, so if we crash, we can
-	 * use the loaded block headers; the footers will
-	 * get synced after so that we can use them next
-	 * time around.
-         */
-	tracem("supers");
-	gefs_enqueue(fs->sb0);
-	gefs_enqueue(fs->sb1);
-//	wrbarrier();
-
-	/*
-	 * pass 3: sync block footers; if we crash here,
-	 *  the block headers are consistent, and we can
-	 *  use them.
-         */
-	tracem("arenas1");
-	for(i = 0; i < fs->narena; i++)
-		gefs_enqueue(fs->arenas[i].h1);
-
-	/*
-	 * Pass 4: clean up the old snap tree's deadlist.
-	 * we need to wait for all the new data to hit disk
-	 * before we can free anything, otherwise it gets
-	 * clobbered.
-	 */
-	tracem("snapdl");
-//	wrwait();
-	gefs_limbo(DFdlist, &dl->limbo);
-	qunlock(&fs->synclk);
-	tracem("synced");
-//	poperror();
-	return 0;
-}
-
-int
 gefs_attach(struct mount *mp, char *aname, struct vnode **vpp)
 {
 	char dbuf[Kvmax], kvbuf[Kvmax];
@@ -269,7 +141,7 @@ gefs_attach(struct mount *mp, char *aname, struct vnode **vpp)
 		gefs_closesnap(t);
 	}
 
-	de = getdent(mnt, -1, &d);
+	de = gefs_getdent(mnt, -1, &d);
 	if(de == nil){
 		vput(vp);
 		return ENOMEM;
@@ -331,6 +203,7 @@ gefs_mount(struct mount *mp, const char *path, void *data,
 		return ENODEV;
 	}
 
+	kthread_create(gefs_sweep, fs, NULL, "gefs-sweep");
 	if((e = copyinstr(args->fspec, fspec, sizeof(fspec), NULL)) != 0)
 		goto error;
 	printf("gefs_mount: fspec=%s, path=%s\n", fspec, path);

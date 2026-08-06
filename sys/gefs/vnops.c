@@ -93,7 +93,7 @@ gefs_permok(Fid *f, ulong fmode, int fuid, int fgid, int m)
 }
 
 Dent*
-getdent(Mount *mnt, vlong pqid, Xdir *d)
+gefs_getdent(Mount *mnt, vlong pqid, Xdir *d)
 {
 	Dent *de;
 	char *e;
@@ -128,7 +128,7 @@ Out:
 }
 
 void
-clunkdent(Mount *mnt, Dent *de)
+gefs_clunkdent(Mount *mnt, Dent *de)
 {
 	Dent *e, **pe;
 	u32int h;
@@ -248,8 +248,8 @@ putfid(Fid *f)
 {
 	if(aincl(&f->ref, -1) != 0)
 		return;
-	clunkdent(f->mnt, f->dent);
-	clunkdent(f->mnt, f->dir);
+	gefs_clunkdent(f->mnt, f->dent);
+	gefs_clunkdent(f->mnt, f->dir);
 	gefs_clunkmount(f->mnt);
 	if(f->scan != NULL)
 		free(f->scan, M_TEMP, sizeof(Scan));
@@ -373,25 +373,25 @@ gefs_lookup(void *v)
 	kv2dir(&kv, &d);
 	qpath = d.qid.path;
 	ao = nil;
-	if((dent = getdent(mnt, up, &d)) == NULL)
+	if((dent = gefs_getdent(mnt, up, &d)) == NULL)
 		goto Out;
 	if(up == -1ULL){
 		/* the root contains itself, I guess */
-		dir = getdent(mnt, up, &d);
+		dir = gefs_getdent(mnt, up, &d);
 	}else{
 		gefs_findparent(t, up, &upup, &name, kbuf, sizeof(kbuf));
 		dkey(&k, upup, name, strlen(name), kbuf, sizeof(kbuf));
 		if(btlookup(t, &k, &kv, kvbuf, sizeof(kvbuf)) != 0)
 			broke("missing parent");
 		kv2dir(&kv, &d);
-		if((dir = getdent(mnt, upup, &d)) == NULL){
+		if((dir = gefs_getdent(mnt, upup, &d)) == NULL){
 			goto Out;
 		}
 	}
 	f = gefs_dupfid(o);
 	rw_enter(&f->lk, RW_READ);
-//	clunkdent(f->mnt, f->dent);
-//	clunkdent(f->mnt, f->dir);
+//	gefs_clunkdent(f->mnt, f->dent);
+//	gefs_clunkdent(f->mnt, f->dir);
 	if((e = VFS_VGET(dvp->v_mount, d.qid.path, vpp)) != 0){
 		*vpp = nil;
 		goto Out;
@@ -658,8 +658,8 @@ gefs_create1(struct vnode *dvp, struct vnode **vpp,
 		*vpp = nil;
 		goto ecreate;
 	}
-	de = getdent(f->mnt, f->qpath, &d);
-	clunkdent(f->mnt, f->dent);
+	de = gefs_getdent(f->mnt, f->qpath, &d);
+	gefs_clunkdent(f->mnt, f->dent);
 	f->pqpath = f->qpath;
 	f->qpath = d.qid.path;
 	f->dent = de;
@@ -1387,9 +1387,9 @@ gefs_reclaim(void *v)
 	Fid *f = vp->v_data;
 
 	if(f != nil){
-		clunkdent(f->mnt, f->dent);
+		gefs_clunkdent(f->mnt, f->dent);
 		if(f->dir != f->dent)
-			clunkdent(f->mnt, f->dir);
+			gefs_clunkdent(f->mnt, f->dir);
 		if(f->scan != nil)
 			free(f->scan, M_TEMP, sizeof(Scan));
 		free(f, M_TEMP, sizeof(Fid));

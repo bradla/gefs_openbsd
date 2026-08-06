@@ -815,11 +815,12 @@ struct Blk {
 };
 
 struct Chan {
-	int	size;	/* size of queue */
-	Along	count;	/* how many in queue (semaphore) */
-	Along	avail;	/* how many available to send (semaphore) */
-	struct rwlock	rl, wl;	/* circular pointers */
-	void	**rp;
-	void	**wp;
-	void*	args[];	/* list of saved pointers, [->size] */
+	struct rwlock	lk;			/* to manipulate values */
+	char		empty;
+	char		full;
+
+	int	size;		/* size of queue */
+	int	loc;		/* circular pointer */
+	int	count;		/* how many in queue */
+	void*	args[1];	/* list of saved pointers, [->size] */
 };
