@@ -854,6 +854,7 @@ file gefs/snap.c			gefs
 file gefs/tree.c			gefs
 file gefs/util.c			gefs
 file gefs/vnops.c			gefs
+file gefs/sweep.c			gefs
 file net/art.c
 file net/bpf.c				bpfilter		needs-count
 file net/bpf_filter.c			bpfilter

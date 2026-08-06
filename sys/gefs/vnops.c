@@ -729,6 +729,7 @@ gefs_remove(void *v)
 	nm = 0;
 	am = NULL;
 	buf = malloc(Kvmax, M_TEMP, M_WAITOK|M_ZERO);
+	rw_enter(&fs->mutlk, RW_WRITE);
 	rw_enter(&f->lk, RW_WRITE);
 //	gefs_clunkfid(f, ao);
 	if(agetl(&fs->rdonly))
@@ -761,8 +762,8 @@ gefs_remove(void *v)
 	 * this means we can theoretically get some deletions
 	 * of files that are already gone.
 	 */
-	if(!btlookup(t, &f->dent->k, &kv, buf, sizeof(buf)))
-		error(Ephase);
+	if((error = btlookup(t, &f->dent->k, &kv, buf, Kvmax)) != 0)
+		goto Error;
 //	if((e = candelete(f)) != nil)
 //		error(e);
 //	if(fsaccess(f, f->dmode, f->duid, f->dgid, DMWRITE) == -1)
@@ -777,7 +778,7 @@ gefs_remove(void *v)
 	mb[nm].p.v.nv = 0;
 	nm++;
 	if(f->dent->d.qid.type & GEFS_QTDIR){
-		packsuper(buf, sizeof(buf), f->qpath);
+		packsuper(buf, Kvmax, f->qpath);
 		mb[nm].op = Oclobber;
 		mb[nm].p.k.k = buf;
 		mb[nm].p.k.nk = Upksz;
@@ -799,6 +800,7 @@ gefs_remove(void *v)
 	f->dent->gone = 1;
 	rw_exit(&f->dent->lk);
 	rw_exit(&f->lk);
+	rw_exit(&fs->mutlk);
 	free(buf, M_TEMP, Kvmax);
 	if(am != nil)
 		gefs_chsend(fs->admchan, am);
@@ -806,6 +808,7 @@ gefs_remove(void *v)
 Error:
 	rw_exit(&f->dent->lk);
 	rw_exit(&f->lk);
+	rw_exit(&fs->mutlk);
 //	putfid(f);
 	gefs_freeamsg(am);
 	free(buf, M_TEMP, Kvmax);

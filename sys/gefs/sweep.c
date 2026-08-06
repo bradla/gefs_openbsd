@@ -482,7 +482,7 @@ Syncout:
 			mb[nm].p.v.nv = 0;
 			nm++;
 			if(am->dent->d.qid.type & GEFS_QTDIR){
-				packsuper(buf, sizeof(buf), am->qpath);
+				packsuper(buf, Kvmax, am->qpath);
 				mb[nm].op = Oclobber;
 				mb[nm].p.k.k = buf;
 				mb[nm].p.k.nk = Upksz;
