@@ -570,7 +570,7 @@ gefs_create1(struct vnode *dvp, struct vnode **vpp,
 	int nm, duid, dgid, dmode, perm, e;
 	Dent *de;
 	Msg mb[3];
-	Fid *f;
+	Fid *f, *n;
 	Xdir d;
 
 	/*
@@ -660,16 +660,17 @@ gefs_create1(struct vnode *dvp, struct vnode **vpp,
 	}
 	de = gefs_getdent(f->mnt, f->qpath, &d);
 	gefs_clunkdent(f->mnt, f->dent);
-	f->pqpath = f->qpath;
-	f->qpath = d.qid.path;
-	f->dent = de;
-	f->duid = duid;
-	f->dgid = dgid;
-	f->dmode = dmode;
+	n = gefs_dupfid(f);
+	n->pqpath = f->qpath;
+	n->qpath = d.qid.path;
+	n->dent = de;
+	n->duid = duid;
+	n->dgid = dgid;
+	n->dmode = dmode;
 
 	if((cnp->cn_flags & SAVESTART) == 0)
 		pool_put(&namei_pool, cnp->cn_pnbuf);
-	(*vpp)->v_data = f;
+	(*vpp)->v_data = n;
 	if(de->d.qid.type & GEFS_QTDIR)
 		(*vpp)->v_type = VDIR;
 	else
@@ -818,14 +819,6 @@ Error:
 int
 gefs_close(void *v)
 {
-	struct vop_close_args *ap = v;
-	struct vnode *vp = ap->a_vp;
-	Fid *f = vp->v_data;
-
-	if (vp->v_usecount > 1)
-		return 0;
-	putfid(f);
-	vp->v_data = NULL;
 	return 0;
 }
 
@@ -1080,21 +1073,18 @@ gefs_setattr(void *v)
 //	struct denode *dep = VTODE(ap->a_vp);
 	struct vattr *vap = ap->a_vap;
 //	struct ucred *cred = ap->a_cred;
-	int error = 0;
-	char *rnbuf, *opbuf, upbuf[Upksz];
+	char *opbuf;
 	char *p, /* *e,*/ *strs;
-	int op, nm, rename, mode;
+	int op, error, mode;
 	Dent *de;
-	Msg mb[4];
+	Msg m;
 	Xdir n;
 	Tree *t;
 	Fid *f;
-	Key k;
 
 //	*ao = nil;
-	rename = 0;
+	error = 0;
 	f = vp->v_data;
-	rnbuf = emalloc(Kvmax, 1);
 	opbuf = emalloc(Kvmax, 1);
 	strs = emalloc(65536, 1);
 	de = f->dent;
@@ -1127,19 +1117,6 @@ gefs_setattr(void *v)
 
 //	if(d.qid.path != ~0 || d.qid.vers != ~0 || d.qid.type != 0xff || d.type != 0xffff || d.dev != ~0)
 //		error(Ewstatq);
-//	if(*d.name != '\0'){
-//		nulldir = 0;
-//		if(strlen(d.name) > Maxname)
-//			error(Elength);
-//		if(strcmp(d.name, de->name) != 0){
-//			rename = 1;
-//			if((e = okname(d.name)) != nil)
-//				error(e);
-//			if(walk1(t, f->dent->up, d.name, &old, &oldlen) == 0)
-//				error(Eexist);
-//			n.name = d.name;
-//		}
-//	}
 	if(vap->va_size != VNOVAL){
 		if(vap->va_size < 0 || (de->d.mode & GEFS_DMDIR) != 0){
 			error = EPERM;
@@ -1240,13 +1217,6 @@ gefs_setattr(void *v)
 	PACK32(p, n.muid);
 	p += 4;
 
-	/* check permissions */
-	if(rename){
-		if(gefs_permok(f, f->dmode, f->duid, f->dgid, GEFS_DMWRITE) == -1){
-			error = EPERM;
-			goto Error;
-		}
-	}
 	if(op & Owsize){
 		if(gefs_permok(f, de->d.mode, de->d.uid, de->d.gid, GEFS_DMWRITE) == -1){
 			error = EPERM;
@@ -1274,39 +1244,12 @@ gefs_setattr(void *v)
 		}
 	}
 	/* update directory entry */
-	nm = 0;
-	if(rename && !de->gone){
-		mb[nm].op = Oclobber;
-		mb[nm].p.k = de->k;
-		mb[nm].p.v.v = nil;
-		mb[nm].p.v.nv = 0;
-		nm++;
-	
-		mb[nm].op = Oinsert;
-		dir2kv(f->pqpath, &n, &mb[nm].p, rnbuf, sizeof(rnbuf));
-		k = mb[nm].p.k;
-		nm++;
-
-		if(de->d.qid.type & GEFS_QTDIR){
-			packsuper(upbuf, sizeof(upbuf), f->qpath);
-			mb[nm].op = Oinsert;
-			mb[nm].p.k.k = upbuf;
-			mb[nm].p.k.nk = Upksz;
-			mb[nm].p.v.v = mb[nm-1].p.k.k;
-			mb[nm].p.v.nv = mb[nm-1].p.k.nk;
-			nm++;
-		}
-		gefs_touch(f->dir, &mb[nm++]);
-	}else{
-		opbuf[0] = op;
-		mb[nm].op = Owstat;
-		mb[nm].p.k = de->k;
-		mb[nm].p.v.v = opbuf;
-		mb[nm].p.v.nv = p - opbuf;
-		nm++;
-	}
-	assert(nm <= nelem(mb));
-	gefs_upsert(f->mnt, mb, nm);
+	opbuf[0] = op;
+	m.op = Owstat;
+	m.p.k = de->k;
+	m.p.v.v = opbuf;
+	m.p.v.nv = p - opbuf;
+	gefs_upsert(f->mnt, &m, 1);
 
 	de->d = n;
 
@@ -1317,13 +1260,95 @@ Error:
 //		freemsg(*ao);
 //		*ao = NULL;
 //	}
-	free(rnbuf, M_TEMP, Kvmax);
 	free(opbuf, M_TEMP, Kvmax);
 	rw_exit(&de->lk);
 	rw_exit(&fs->mutlk);
 	return error;
 }
 
+int
+gefs_rename(void *v)
+{
+	struct vop_rename_args *ap = v;
+	struct vnode *fvp = ap->a_fvp;
+	struct vnode *tvp = ap->a_tvp;
+	struct componentname *fn = ap->a_fcnp;
+	struct componentname *tn = ap->a_tcnp;
+	char *nbuf, *rnbuf, *upbuf;
+	int error;
+	Amsg *am;
+	Dent *de;
+	Xdir n;
+	Fid *f, *t;
+	Msg mb[6];
+	Key k;
+	int nm;
+
+	nm = 0;
+	am = NULL;
+	f = fvp->v_data;
+	if(tvp != NULL){
+		t = fvp->v_data;
+		mb[nm].op = Odelete;
+		mb[nm].p.k = t->dent->k;
+		mb[nm].p.v.v = nil;
+		mb[nm].p.v.nv = 0;
+		nm++;
+
+		am = emalloc(sizeof(Amsg), 1);
+		aincl(&t->mnt->ref, 1);
+		am->op = AOclear;
+		am->mnt = t->mnt;
+		am->qpath = t->qpath;
+		am->off = 0;
+		am->end = t->dent->d.length;
+		am->dent = t->dent;
+	}
+
+	de = f->dent;
+	rw_enter(&fs->mutlk, RW_WRITE);
+	rw_enter(&de->lk, RW_WRITE);
+
+	nbuf = malloc(tn->cn_namelen+1, M_TEMP, M_WAITOK);
+	rnbuf = malloc(Kvmax, M_TEMP, M_WAITOK);
+	upbuf = malloc(Kvmax, M_TEMP, M_WAITOK);
+	strlcpy(nbuf, tn->cn_nameptr, tn->cn_namelen+1);
+	n = de->d;
+	n.name = nbuf;
+
+	mb[nm].op = Oclobber;
+	mb[nm].p.k = de->k;
+	mb[nm].p.v.v = nil;
+	mb[nm].p.v.nv = 0;
+	nm++;
+
+	mb[nm].op = Oinsert;
+	dir2kv(f->pqpath, &n, &mb[nm].p, rnbuf, Kvmax);
+	k = mb[nm].p.k;
+	nm++;
+
+	if(de->d.qid.type & GEFS_QTDIR){
+		packsuper(upbuf, sizeof(upbuf), f->qpath);
+		mb[nm].op = Oinsert;
+		mb[nm].p.k.k = upbuf;
+		mb[nm].p.k.nk = Upksz;
+		mb[nm].p.v.v = mb[nm-1].p.k.k;
+		mb[nm].p.v.nv = mb[nm-1].p.k.nk;
+		nm++;
+	}
+	gefs_touch(f->dir, &mb[nm++]);
+	assert(nm < nelem(mb));
+	error = gefs_upsert(f->mnt, mb, nm);
+	gefs_cpkey(&de->k, &k, de->buf, sizeof(de->buf));
+	if(am != NULL)
+		gefs_chsend(fs->admchan, am);
+	rw_exit(&de->lk);
+	rw_exit(&fs->mutlk);
+	free(nbuf, M_TEMP, tn->cn_namelen+1);
+	free(rnbuf, M_TEMP, Kvmax);
+	free(upbuf, M_TEMP, Kvmax);
+	return error;
+}
 
 Blk*
 gefs_readb(Tree *t, Fid *f, vlong o, vlong *fop)
@@ -1521,7 +1546,7 @@ const struct vops gefs_vops = {
 	.vop_fsync	= nullop,
 	.vop_remove	= gefs_remove,
 	.vop_link	= (void *)eopnotsupp,
-	.vop_rename	= (void *)eopnotsupp,
+	.vop_rename	= gefs_rename,
 	.vop_mkdir	= gefs_mkdir,
 	.vop_rmdir	= (void *)eopnotsupp,
 	.vop_symlink	= (void *)eopnotsupp,

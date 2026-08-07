@@ -114,9 +114,9 @@ void	gefs_setflag(Blk *b, int, int);
 
 char*	estrdup(char*);
 
-int	keycmp(Key *, Key *);
-void	cpkey(Key*, Key*, char*, int);
-void	cpkvp(Kvp*, Kvp*, char*, int);
+int	gefs_keycmp(Key *, Key *);
+void	gefs_cpkey(Key*, Key*, char*, int);
+void	gefs_cpkvp(Kvp*, Kvp*, char*, int);
 
 /* for dumping */
 void	getval(Blk*, int, Kvp*);

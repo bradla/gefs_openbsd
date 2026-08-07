@@ -38,14 +38,14 @@ struct Path {
 	} while(0)
 
 static void
-stablesort(Msg *m, int nm)
+gefs_stablesort(Msg *m, int nm)
 {
 	int i, j;
 	Msg t;
 
 	for(i = 1; i < nm; i++){
 		for(j = i; j > 0; j--){
-			if(keycmp(&m[j-1].p.k, &m[j].p.k) <= 0)
+			if(gefs_keycmp(&m[j-1].p.k, &m[j].p.k) <= 0)
 				break;
 			t = m[j-1];
 			m[j-1] = m[j];
@@ -55,7 +55,7 @@ stablesort(Msg *m, int nm)
 }
 
 void
-cpkey(Key *dst, Key *src, char *buf, int nbuf)
+gefs_cpkey(Key *dst, Key *src, char *buf, int nbuf)
 {
 	assert(src->nk <= nbuf);
 	memmove(buf, src->k, src->nk);
@@ -64,7 +64,7 @@ cpkey(Key *dst, Key *src, char *buf, int nbuf)
 }
 
 void
-cpkvp(Kvp *dst, Kvp *src, char *buf, int nbuf)
+gefs_cpkvp(Kvp *dst, Kvp *src, char *buf, int nbuf)
 {
 	assert(src->k.nk+src->v.nv <= nbuf);
 	memmove(buf, src->k.k, src->k.nk);
@@ -76,7 +76,7 @@ cpkvp(Kvp *dst, Kvp *src, char *buf, int nbuf)
 }
 
 int
-keycmp(Key *a, Key *b)
+gefs_keycmp(Key *a, Key *b)
 {
 	int c, n;
 
@@ -223,7 +223,7 @@ bufsearch(Blk *b, Key *k, Msg *m, int *same)
 	while(lo <= hi){
 		mid = (hi + lo) / 2;
 		getmsg(b, mid, &cmp);
-		r = keycmp(k, &cmp.p.k);
+		r = gefs_keycmp(k, &cmp.p.k);
 		switch(r){
 		case -1:
 			hi = mid-1;
@@ -264,7 +264,7 @@ blksearch(Blk *b, Key *k, Kvp *rp, int *same)
 	while(lo <= hi){
 		mid = (hi + lo) / 2;
 		getval(b, mid, &cmp);
-		r = keycmp(k, &cmp.k);
+		r = gefs_keycmp(k, &cmp.k);
 		switch(r){
 		case -1:
 			hi = mid-1;
@@ -341,7 +341,7 @@ copyup(Blk *n, Path *pp, int *nbytes)
 		getval(pp->nl, 0, &kv);
 		if(pp->nl->nbuf > 0){
 			getmsg(pp->nl, 0, &m);
-			if(keycmp(&kv.k, &m.p.k) > 0)
+			if(gefs_keycmp(&kv.k, &m.p.k) > 0)
 				kv.k = m.p.k;
 		}
 		setptr(n, &kv.k, pp->nl->bp, gefs_blkfill(pp->nl));
@@ -352,7 +352,7 @@ copyup(Blk *n, Path *pp, int *nbytes)
 		getval(pp->nr, 0, &kv);
 		if(pp->nr->nbuf > 0){
 			getmsg(pp->nr, 0, &m);
-			if(keycmp(&kv.k, &m.p.k) > 0)
+			if(gefs_keycmp(&kv.k, &m.p.k) > 0)
 				kv.k = m.p.k;
 		}
 		setptr(n, &kv.k, pp->nr->bp, gefs_blkfill(pp->nr));
@@ -419,16 +419,16 @@ apply(Kvp *kv, Msg *m, char *buf, int nbuf)
 
 	switch(m->op){
 	case Odelete:
-		assert(keycmp(&kv->k, &m->p.k) == 0);
+		assert(gefs_keycmp(&kv->k, &m->p.k) == 0);
 		return 0;
 	case Oclearb:
 	case Oclobber:
 		return 0;
 	case Oinsert:
-		cpkvp(kv, &m->p, buf, nbuf);
+		gefs_cpkvp(kv, &m->p, buf, nbuf);
 		return 1;
 	case Owstat:
-		assert(keycmp(&kv->k, &m->p.k) == 0);
+		assert(gefs_keycmp(&kv->k, &m->p.k) == 0);
 		statupdate(kv, m);
 		return 1;
 	case Orelink:
@@ -481,7 +481,7 @@ pullmsg(Path *p, int i, Kvp *v, Msg *m, int *full, int spc)
 	else
 		getmsg(p->b, i, m);
 	if(msgsz(m) <= spc)
-		return (v == nil) ? 0 : keycmp(&v->k, &m->p.k);
+		return (v == nil) ? 0 : gefs_keycmp(&v->k, &m->p.k);
 	*full = 1;
 	return -1;
 }
@@ -531,7 +531,7 @@ updateleaf(Tree *t, Path *up, Path *p)
 				else
 					getmsg(up->b, j, &m);
 				if(msgsz(&m) <= spc)
-					c = keycmp(&v.k, &m.p.k);
+					c = gefs_keycmp(&v.k, &m.p.k);
 				else
 					full = 1;
 			}
@@ -546,7 +546,7 @@ updateleaf(Tree *t, Path *up, Path *p)
 		case 0:
 			i++;
 			j++;
-			cpkvp(&v, &v, buf, sizeof(buf));
+			gefs_cpkvp(&v, &v, buf, sizeof(buf));
 			if(v.k.nk > 0 && v.k.k[0] == Kdat)
 			if(m.op == Oclearb
 			|| m.op == Oinsert
@@ -559,7 +559,7 @@ updateleaf(Tree *t, Path *up, Path *p)
 		/* Message before value: Insert message sequence */
 		case 1:
 			j++;
-			cpkvp(&v, &m.p, buf, sizeof(buf));
+			gefs_cpkvp(&v, &m.p, buf, sizeof(buf));
 			ok = 0;
 			if(m.op != Oclearb && m.op != Oclobber){
 				/* New keys need to start off with Oinsert */
@@ -660,7 +660,7 @@ updatepiv(Tree *t, Path *up, Path *p, Path *pp)
 			i++;
 			break;
 		case 1:
-			cpkvp(&m.p, &u.p, buf, sizeof(buf));
+			gefs_cpkvp(&m.p, &u.p, buf, sizeof(buf));
 			while(pullmsg(up, j, &m.p, &u, &full, spc) == 0){
 				setmsg(n, &u);
 				sz = msgsz(&u);
@@ -750,7 +750,7 @@ splitleaf(Tree *t, Path *up, Path *p)
 		case 0:
 			i++;
 			j++;
-			cpkvp(&v, &v, buf, sizeof(buf));
+			gefs_cpkvp(&v, &v, buf, sizeof(buf));
 			copied += valsz(&v);
 			if(v.k.nk > 0 && v.k.k[0] == Kdat)
 			if(m.op == Oclearb
@@ -763,7 +763,7 @@ splitleaf(Tree *t, Path *up, Path *p)
 			goto Copyloop;
 		case 1:
 			j++;
-			cpkvp(&v, &m.p, buf, sizeof(buf));
+			gefs_cpkvp(&v, &m.p, buf, sizeof(buf));
 			copied += valsz(&v);
 			ok = 0;
 			if(m.op != Oclearb && m.op != Oclobber){
@@ -857,7 +857,7 @@ splitpiv(Tree *t, Path *up, Path *p, Path *pp)
 		if(i == b->nbuf)
 			break;
 		getmsg(b, i, &m);
-		if(d == l && keycmp(&m.p.k, &mid.k) >= 0)
+		if(d == l && gefs_keycmp(&m.p.k, &mid.k) >= 0)
 			d = r;
 		setmsg(d, &m);
 	}
@@ -916,7 +916,7 @@ splitidx(Blk *l, Blk *r, Msg *m, int idx)
 			getmsg(l, i, &n);
 		else
 			getmsg(r, i - l->nbuf, &n);
-		if(keycmp(&m->p.k, &n.p.k) <= 0)
+		if(gefs_keycmp(&m->p.k, &n.p.k) <= 0)
 			break;
 	}
 	return i;
@@ -1189,7 +1189,7 @@ victim(Blk *b, Path *p)
 		lo = j;
 		for(; j < b->nbuf; j++){
 			getmsg(b, j, &m);
-			if(i < b->nval && keycmp(&m.p.k, &kv.k) >= 0)
+			if(i < b->nval && gefs_keycmp(&m.p.k, &kv.k) >= 0)
 				break;
 			/* 2 bytes for offset, plus message size in buffer */
 			cursz += msgsz(&m);
@@ -1230,7 +1230,7 @@ fastupsert(Tree *t, Blk *b, Msg *msg, int nmsg)
 		while(lo <= hi){
 			mid = (hi + lo) / 2;
 			getmsg(r, mid, &cmp);
-			c = keycmp(&msg[i].p.k, &cmp.p.k);
+			c = gefs_keycmp(&msg[i].p.k, &cmp.p.k);
 			switch(c){
 			case -1:
 				hi = mid-1;
@@ -1278,11 +1278,12 @@ gefs_btupsert(Tree *t, Msg *msg, int nmsg)
 	if(agetl(&fs->rdonly))
 		error(Erdonly);
 	sz = 0;
-	stablesort(msg, nmsg);
+	gefs_stablesort(msg, nmsg);
 	for(i = 0; i < nmsg; i++){
 		assert(msg[i].p.k.nk <= Keymax);
 		assert(msg[i].p.v.nv <= Inlmax);
 		sz += msgsz(&msg[i]);
+gefs_dump_msg(&msg[i], 0); printf("\n");
 	}
 	npull = 0;
 Again:
@@ -1407,7 +1408,6 @@ btlookup(Tree *t, Key *k, Kvp *r, char *buf, int nbuf)
 	Msg m;
 
 	b = getroot(t, &h);
-gefs_rshowblk(b, 1, 0);
 	if((p = malloc(h * sizeof(Blk*), M_TEMP, M_NOWAIT | M_ZERO)) == nil){
 		dropblk(b);
 		return ENOMEM;
@@ -1415,20 +1415,15 @@ gefs_rshowblk(b, 1, 0);
 	ok = 0;
 	p[0] = holdblk(b);
 	for(i = 1; i < h; i++){
-printf("looking up ");
-gefs_dump_key(k);
-printf("\n");
-		if(blksearch(p[i-1], k, r, &same) == -1){
-printf("blksearch not found\n");
+		if(blksearch(p[i-1], k, r, &same) == -1)
 			break;
-}
 		bp = unpackbp(r->v.v, r->v.nv);
 		p[i] = gefs_getblk(bp, 0);
 	}
 	if(p[h-1] != nil)
 		blksearch(p[h-1], k, r, &ok);
 	if(ok)
-		cpkvp(r, r, buf, nbuf);
+		gefs_cpkvp(r, r, buf, nbuf);
 	for(i = h-2; i >= 0; i--){
 		if(p[i] == nil)
 			continue;
@@ -1441,7 +1436,7 @@ printf("blksearch not found\n");
 			fatal("lookup missing insert\n");
 		for(j++; j < p[i]->nbuf; j++){
 			getmsg(p[i], j, &m);
-			if(keycmp(k, &m.p.k) != 0)
+			if(gefs_keycmp(k, &m.p.k) != 0)
 				break;
 			ok = apply(r, &m, buf, nbuf);
 		}
@@ -1467,7 +1462,7 @@ btnewscan(Scan *s, char *pfx, int npfx)
 
 	s->kv.v.v = s->kvbuf+npfx;
 	s->kv.v.nv = 0;
-	cpkey(&s->kv.k, &s->pfx, s->kvbuf, sizeof(s->kvbuf));
+	gefs_cpkey(&s->kv.k, &s->pfx, s->kvbuf, sizeof(s->kvbuf));
 }
 
 int
@@ -1501,7 +1496,7 @@ btenter(Tree *t, Scan *s)
 				/* scan past repeated messages */
 				while(p[i].bi < p[i].b->nbuf){
 					getmsg(p[i].b, p[i].bi, &c);
-					if(keycmp(&m.p.k, &c.p.k) != 0)
+					if(gefs_keycmp(&m.p.k, &c.p.k) != 0)
 						break;
 					p[i].bi++;
 				}
@@ -1572,7 +1567,7 @@ Again:
 		if(p[i].b == nil || p[i].bi == p[i].b->nbuf)
 			continue;
 		getmsg(p[i].b, p[i].bi, &n);
-		if(keycmp(&n.p.k, &m.p.k) < 0){
+		if(gefs_keycmp(&n.p.k, &m.p.k) < 0){
 			bufsrc = i;
 			m = n;
 		}
@@ -1586,7 +1581,7 @@ gefs_dump_key(&s->pfx);
 
 	/* scan all messages applying to the message */
 	ok = 1;
-	cpkvp(r, &m.p, s->kvbuf, sizeof(s->kvbuf));
+	gefs_cpkvp(r, &m.p, s->kvbuf, sizeof(s->kvbuf));
 	if(bufsrc == -1)
 		p[h-1].vi++;
 	else
@@ -1594,7 +1589,7 @@ gefs_dump_key(&s->pfx);
 	for(i = h-2; i >= 0; i--){
 		for(j = p[i].bi; p[i].b != nil && j < p[i].b->nbuf; j++){
 			getmsg(p[i].b, j, &m);
-			if(keycmp(&r->k, &m.p.k) != 0)
+			if(gefs_keycmp(&r->k, &m.p.k) != 0)
 				break;
 			ok = apply(r, &m, s->kvbuf, sizeof(s->kvbuf));
 			p[i].bi++;

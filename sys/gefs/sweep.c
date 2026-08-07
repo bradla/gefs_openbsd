@@ -559,7 +559,7 @@ Next:
 //			}
 //			respond(am->m, &r);
 //		}
-		assert(estacksz() == 0);
+//		assert(estacksz() == 0);
 		gefs_freeamsg(am);
 	}
 }

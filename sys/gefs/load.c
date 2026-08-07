@@ -203,7 +203,6 @@ gefs_mount(struct mount *mp, const char *path, void *data,
 		return ENODEV;
 	}
 
-	kthread_create(gefs_sweep, fs, NULL, "gefs-sweep");
 	if((e = copyinstr(args->fspec, fspec, sizeof(fspec), NULL)) != 0)
 		goto error;
 	printf("gefs_mount: fspec=%s, path=%s\n", fspec, path);
@@ -305,6 +304,9 @@ gefs_mount(struct mount *mp, const char *path, void *data,
 		for(fr = (Arange*)avlmax(a->free); fr != nil; fr = (Arange*)avlprev(&fr->avl))
 			printf("\t\tfree %llx+%llx\n", fr->off, fr->len);
 	}
+
+	fs->admchan = gefs_mkchan(32);
+	kthread_create(gefs_sweep, fs->admchan, NULL, "gefs-sweep");
 
 	printf("load %s:\n", path);
 	printf("\tsnaptree:\t%llx\n", fs->snap.bp.addr);
