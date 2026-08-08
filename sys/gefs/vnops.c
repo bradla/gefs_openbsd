@@ -712,10 +712,8 @@ gefs_mkdir(void *v)
 }
 
 int
-gefs_remove(void *v)
+gefs_remove1(struct vnode *vp)
 {
-	struct vop_remove_args *ap = v;
-	struct vnode *vp = ap->a_vp;
 //	char *e;
 	char *buf;
 	int nm, error;
@@ -814,6 +812,22 @@ Error:
 	gefs_freeamsg(am);
 	free(buf, M_TEMP, Kvmax);
 	return error;
+}
+
+int
+gefs_remove(void *v)
+{
+	struct vop_remove_args *ap = v;
+	struct vnode *vp = ap->a_vp;
+	return gefs_remove1(vp);
+}
+
+int
+gefs_rmdir(void *v)
+{
+	struct vop_rmdir_args *ap = v;
+	struct vnode *vp = ap->a_vp;
+	return gefs_remove1(vp);
 }
 
 int
@@ -1272,7 +1286,7 @@ gefs_rename(void *v)
 	struct vop_rename_args *ap = v;
 	struct vnode *fvp = ap->a_fvp;
 	struct vnode *tvp = ap->a_tvp;
-	struct componentname *fn = ap->a_fcnp;
+//	struct componentname *fn = ap->a_fcnp;
 	struct componentname *tn = ap->a_tcnp;
 	char *nbuf, *rnbuf, *upbuf;
 	int error;
@@ -1548,7 +1562,7 @@ const struct vops gefs_vops = {
 	.vop_link	= (void *)eopnotsupp,
 	.vop_rename	= gefs_rename,
 	.vop_mkdir	= gefs_mkdir,
-	.vop_rmdir	= (void *)eopnotsupp,
+	.vop_rmdir	= gefs_rmdir,
 	.vop_symlink	= (void *)eopnotsupp,
 	.vop_readdir	= gefs_readdir,
 	.vop_readlink	= (void *)eopnotsupp,
