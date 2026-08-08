@@ -304,6 +304,8 @@ gefs_mount(struct mount *mp, const char *path, void *data,
 		for(fr = (Arange*)avlmax(a->free); fr != nil; fr = (Arange*)avlprev(&fr->avl))
 			printf("\t\tfree %llx+%llx\n", fr->off, fr->len);
 	}
+	fs->dlcmax = 128;
+	fs->dlcache = malloc(fs->dlcmax*sizeof(Dlist*), M_TEMP, M_WAITOK|M_ZERO);
 	fs->admchan = gefs_mkchan(32);
 	kthread_create(gefs_sweep, fs->admchan, NULL, "gefs-sweep");
 
@@ -324,7 +326,8 @@ gefs_mount(struct mount *mp, const char *path, void *data,
 	return 0;
 
 error2:
-	free(fs->arenas, M_TEMP, fs->narena * sizeof(Arena));
+	free(fs->dlcache, M_TEMP, fs->dlcmax*sizeof(Dlist*));
+	free(fs->arenas, M_TEMP, fs->narena*sizeof(Arena));
 	free(fs, M_TEMP, sizeof(Gefs));
 	free(dump, M_TEMP, sizeof(Mount));
 error1:
