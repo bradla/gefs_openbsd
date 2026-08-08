@@ -1,5 +1,6 @@
 #include <sys/param.h>
 #include <sys/systm.h>
+#include <sys/atomic.h>
 #include <sys/errno.h>
 #include <sys/namei.h>
 #include <sys/proc.h>
@@ -29,6 +30,11 @@ vlong	gefs_blkalloc(int, uint, int);
 void	gefs_blkdealloc_lk(Arena*, vlong);
 Blk*	gefs_initblk(Blk*, vlong, vlong, int);
 int	gefs_readblk(Blk*, struct buf*, Bptr, int);
+
+enum {
+	Emask,
+	Ectr,
+};
 
 int
 gefs_checkflag(Blk *b, int set, int clr)
@@ -539,10 +545,7 @@ gefs_compresslog(Arena *a)
 int
 gefs_logbarrier(Arena *a, vlong gen)
 {
-#ifdef NOTYET
-	logappend(a, gen<<8, 0, LogSync);
-	return 0;
-#endif
+	gefs_logappend(a, gen<<8, 0, LogSync);
 	return 0;
 }
 
@@ -597,10 +600,10 @@ gefs_blkdealloc_lk(Arena *a, vlong b)
 {
 #ifdef NOTYET
 	cachedel(b);
-	logappend(a, b, Blksz, LogFree);
-	freerange(a->free, b, Blksz);
-	a->used -= Blksz;
 #endif
+	gefs_logappend(a, b, Blksz, LogFree);
+	gefs_freerange(a->free, b, Blksz);
+	a->used -= Blksz;
 }
 
 vlong
@@ -825,18 +828,14 @@ gefs_dropblk(Blk *b)
 ushort
 gefs_blkfill(Blk *b)
 {
-#ifdef NOTYET
 	switch(b->type){
 	case Tpivot:
 		return 2*b->nbuf + b->bufsz +  2*b->nval + b->valsz;
 	case Tleaf:
 		return 2*b->nval + b->valsz;
 	default:
-		fprint(2, "invalid block @%lld\n", b->bp.addr);
-		abort();
+		panic("invalid block @%lld\n", b->bp.addr);
 	}
-#endif
-	return 0;
 }
 
 void
@@ -847,10 +846,10 @@ gefs_limbo(int op, Limbo *l)
 
 	l->op = op;
 	while(1){
-		ge = agetl(&fs->epoch);
+		ge = agetl(&fs->epoch) & Emask;
 		p = agetp(&fs->limbo[ge]);
 		l->next = p;
-		if(acasp(&fs->limbo[ge], p, l)){
+		if(acasp(&fs->limbo[ge], p, l) == p){
 			aincl(&fs->nlimbo, 1);
 			break;
 		}
@@ -889,30 +888,29 @@ gefs_freebp(Tree *t, Bptr bp)
 }
 
 void
-gefs_epochstart(int tid)
+gefs_epochstart(void)
 {
-	ulong ge;
-
-	assert(tid >= 0);
-	ge = agetl(&fs->epoch);
-	aswapl(&fs->lepoch[tid], ge | Eactive);
+	aincl(&fs->epoch, Ectr);
+	membar_enter();
 }
 
 void
-gefs_epochend(int tid)
+gefs_epochend(void)
 {
-	ulong le;
+	ulong e;
 
-	assert(tid >= 0);
-	le = agetl(&fs->lepoch[tid]);
-	aswapl(&fs->lepoch[tid], le &~ Eactive);
+	assert((agetl(&fs->epoch) & ~Emask) != 0);
+	membar_exit();
+	e = aincl(&fs->epoch, -Ectr);
+	if((e & ~0x3) == 0)
+		wakeup(&fs->epoch);
 }
 
 int
 gefs_epochclean(void)
 {
 	ulong c, e, ge;
-	int i, delay;
+	int delay;
 	Limbo *p, *n;
 	Dlist *dl;
 	Blk *b;
@@ -923,24 +921,30 @@ gefs_epochclean(void)
 	if(rw_enter(&fs->epochlk, RW_WRITE|RW_NOSLEEP) != 0)
 		return 0;
 	delay = 0;
-Again:
 	c = agetl(&fs->nlimbo);
-	ge = agetl(&fs->epoch);
-	for(i = 0; i < agetl(&fs->nworker); i++){
-		e = agetl(&fs->lepoch[i]);
-		if((e & Eactive) && e != (ge | Eactive)){
-			if(c < fs->cmax/4){
-				rw_exit(&fs->epochlk);
-				return 0;
-			}
-			if(delay == 300)
-				printf("stalled epoch %lx [worker %d]\n", e, i);
-//			tsleep(delay++);
-			goto Again;
+	e = agetl(&fs->epoch);
+	ge = e & Emask;
+Again:
+	if((e & ~Emask) != 0){
+		if(c < fs->cmax/4){
+			rw_exit(&fs->epochlk);
+			return 0;
 		}
+		if(delay++ == 300)
+			printf("gefs: stalled epoch %lx\n", e);
+		tsleep_nsec(&fs->epoch, PWAIT, "gefsepoch", MSEC_TO_NSEC(delay));
+		goto Again;
 	}
-	p = aswapp(&fs->limbo[(ge+1)%3], nil);
-	aswapl(&fs->epoch, (ge+1)%3);
+	/*
+	 * limbo[ge+1] was retired two generations back, and no
+	 * reader from before this instant remains, so nothing can
+	 * reach it.  if a reader arrives between the swap and the
+	 * advance, the CAS fails and we skip the advance: the
+	 * swapped list is still stale enough to free, and the next
+	 * clean will advance the generation.
+	 */
+	p = aswapp(&fs->limbo[(ge+1)&Emask], nil);
+	acasl(&fs->epoch, e, (ge+1)&Emask);
 	rw_exit(&fs->epochlk);
 
 	for(; p != nil; p = n){

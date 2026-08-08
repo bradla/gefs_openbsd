@@ -89,10 +89,6 @@ enum {
 };
 
 enum {
-	Eactive	= 1UL<<30,	/* epoch active flag */
-};
-
-enum {
 	/*
 	 * dent: pqid[8] qid[8] -- a directory entry key.
 	 * ptr:  off[8] hash[8] gen[8] -- a key for an Dir block.
@@ -369,12 +365,6 @@ enum {
 	DFdlist,
 };
 
-enum {
-	GEFS_EPOCH_VN,
-	GEFS_EPOCH_BG,
-	GEFS_NEPOCH,
-};
-
 struct Qid {
 	uvlong	path;
 	ulong	vers;
@@ -577,10 +567,8 @@ struct Gefs {
 	Chan	**rdchan;
 
 	struct rwlock	mutlk;
-	Along	nworker;
 
-	Along	epoch;
-	Along	lepoch[32];
+	Along	epoch;	/* reader count << 2 | generation */
 	Aptr	limbo[3]; /* Limbo* */
 	Along	nlimbo;
 	struct rwlock	epochlk;

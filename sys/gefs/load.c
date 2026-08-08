@@ -304,7 +304,6 @@ gefs_mount(struct mount *mp, const char *path, void *data,
 		for(fr = (Arange*)avlmax(a->free); fr != nil; fr = (Arange*)avlprev(&fr->avl))
 			printf("\t\tfree %llx+%llx\n", fr->off, fr->len);
 	}
-	fs->nworker = GEFS_NEPOCH;
 	fs->admchan = gefs_mkchan(32);
 	kthread_create(gefs_sweep, fs->admchan, NULL, "gefs-sweep");
 
