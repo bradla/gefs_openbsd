@@ -150,7 +150,7 @@ putdl(Dlist *dl)
 }
 
 void
-freedl(Dlist *dl)
+gefs_freedl(Dlist *dl)
 {
 //	Arena *a;
 	Qent qe;
@@ -187,7 +187,7 @@ freedl(Dlist *dl)
 
 
 static void
-splicedl(Dlist *d, Dlist *m)
+gefs_splicedl(Dlist *d, Dlist *m)
 {
 	Blk *b;
 
@@ -227,7 +227,7 @@ splicedl(Dlist *d, Dlist *m)
 }
 
 static void
-mergedl(vlong merge, vlong gen, vlong bgen)
+gefs_mergedl(vlong merge, vlong gen, vlong bgen)
 {
 	char *buf_;
 	Dlist *d, *m;
@@ -236,7 +236,7 @@ mergedl(vlong merge, vlong gen, vlong bgen)
 	buf_ = malloc(2*Kvmax, M_TEMP, M_WAITOK|M_ZERO);
 	d = getdl(merge, bgen);
 	m = getdl(gen, bgen);
-	splicedl(d, m);
+	gefs_splicedl(d, m);
 	msg[0].op = Odelete;
 	dlist2kv(m, &msg[0].p, buf_, Kvmax);
 	msg[1].op = Oinsert;
@@ -258,7 +258,7 @@ mergedl(vlong merge, vlong gen, vlong bgen)
  * commit.
  */
 static void
-deferdl(vlong gen, vlong bgen)
+gefs_deferdl(vlong gen, vlong bgen)
 {
 	char *buf_;
 	Dlist *d;
@@ -273,7 +273,7 @@ deferdl(vlong gen, vlong bgen)
 	assert(d->ins == nil);
 	dlcachedel(d, 1);
 	fs->dlcount--;
-	splicedl(&fs->snapdl, d);
+	gefs_splicedl(&fs->snapdl, d);
 	free(d, M_TEMP, sizeof(Dlist));
 }
 
@@ -298,11 +298,11 @@ reclaimblocks(vlong gen, vlong succ, vlong prev)
 //			nexterror();
 //		}
 		if(succ != -1 && dl.bgen <= prev)
-			mergedl(succ, dl.gen, dl.bgen);
+			gefs_mergedl(succ, dl.gen, dl.bgen);
 		else if(dl.bgen <= prev)
-			mergedl(prev, dl.gen, dl.bgen);
+			gefs_mergedl(prev, dl.gen, dl.bgen);
 		else
-			deferdl(dl.gen, dl.bgen);
+			gefs_deferdl(dl.gen, dl.bgen);
 //		poperror();
 	}
 	btexit(&s);
@@ -321,7 +321,7 @@ reclaimblocks(vlong gen, vlong succ, vlong prev)
 //				btexit(&s);
 //				nexterror();
 //			}
-			deferdl(dl.gen, dl.bgen);
+			gefs_deferdl(dl.gen, dl.bgen);
 //			poperror();
 		}
 		btexit(&s);

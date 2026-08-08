@@ -305,6 +305,7 @@ gefs_lookup(void *v)
 	e = ENOENT;
 	*vpp = NULL;
 	o = dvp->v_data;
+	gefs_epochstart(GEFS_EPOCH_VN);
 	rw_enter(&o->lk, RW_READ);
 	t = agetp(&o->mnt->root);
 	mnt = o->mnt;
@@ -418,6 +419,7 @@ gefs_lookup(void *v)
 		VOP_UNLOCK(dvp);
 	e = 0;
 Out:
+	gefs_epochend(GEFS_EPOCH_VN);
 	rw_exit(&o->lk);
 	return e;
 }
@@ -1064,12 +1066,14 @@ gefs_getattr(void *v)
 	struct vattr *vap = ap->a_vap;
 	Fid *f = vp->v_data;
 
+	gefs_epochstart(GEFS_EPOCH_VN);
 	rw_enter(&f->lk, RW_READ);
 	rw_enter(&f->dent->lk, RW_READ);
 	vattr_null(vap);
 	dir2statbuf(&f->dent->d, vap);
 	rw_exit(&f->dent->lk);
 	rw_exit(&f->lk);
+	gefs_epochend(GEFS_EPOCH_VN);
 	return 0;
 }
 
@@ -1404,6 +1408,7 @@ gefs_read(void *v)
 	int error = 0;
 
 	printf("gefs read\n");
+	gefs_epochstart(GEFS_EPOCH_VN);
 	rw_enter(&f->lk, RW_READ);
 	e = f->dent;
 	rw_enter(&e->lk, RW_READ);
@@ -1435,6 +1440,7 @@ gefs_read(void *v)
 	}
 	rw_exit(&e->lk);
 	rw_exit(&f->lk);
+	gefs_epochend(GEFS_EPOCH_VN);
 	return error;
 }
 
@@ -1451,6 +1457,7 @@ gefs_readdir(void *v)
 	Tree *t;
 	Scan *s;
 
+	gefs_epochstart(GEFS_EPOCH_VN);
 	rw_enter(&f->lk, RW_WRITE);
 	e = 0;
 	s = f->scan;
@@ -1511,6 +1518,7 @@ gefs_readdir(void *v)
 	s->offset = uio->uio_offset;
 Out:
 	rw_exit(&f->lk);
+	gefs_epochend(GEFS_EPOCH_VN);
 	return e;
 }
 

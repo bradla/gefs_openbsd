@@ -369,6 +369,12 @@ enum {
 	DFdlist,
 };
 
+enum {
+	GEFS_EPOCH_VN,
+	GEFS_EPOCH_BG,
+	GEFS_NEPOCH,
+};
+
 struct Qid {
 	uvlong	path;
 	ulong	vers;

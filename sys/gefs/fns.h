@@ -55,13 +55,13 @@ void	lrutop(Blk*);
 void	lrubot(Blk*);
 
 void	qinit(Syncq*);
-void	qput(Syncq*, Qent);
+void	gefs_qput(Syncq*, Qent);
 
 Arena*	getarena(vlong);
 void	gefs_syncblk(Blk*);
 void	gefs_enqueue(Blk*);
-void	epochstart(int);
-void	epochend(int);
+void	gefs_epochstart(int);
+void	gefs_epochend(int);
 int	gefs_epochclean(void);
 void	gefs_limbo(int op, Limbo*);
 void	gefs_freeblk(Tree*, Blk*);

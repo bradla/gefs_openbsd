@@ -842,7 +842,6 @@ gefs_blkfill(Blk *b)
 void
 gefs_limbo(int op, Limbo *l)
 {
-#ifdef NOTYET
 	Limbo *p;
 	ulong ge;
 
@@ -856,50 +855,37 @@ gefs_limbo(int op, Limbo *l)
 			break;
 		}
 	}
-#endif
 }
 
 void
 gefs_freeblk(Tree *t, Blk *b)
 {
-#ifdef NOTYET
 	if(t == &fs->snap || (t != nil && b->bp.gen < t->memgen)){
 		tracex("killb", b->bp, getcallerpc(&t), -1);
-		killblk(t, b->bp);
+		gefs_killblk(t, b->bp);
 		return;
 	}
-	b->freed = getcallerpc(&t);
 	tracex("freeb", b->bp, getcallerpc(&t), -1);
-	setflag(b, Blimbo, 0);
+	gefs_setflag(b, Blimbo, 0);
 	holdblk(b);
 	bassert(b, agetl(&b->ref) > 1);
-	limbo(DFblk, b);
-#endif
+	gefs_limbo(DFblk, (Limbo*)b);
 }
 
 void
 gefs_freebp(Tree *t, Bptr bp)
 {
-#ifdef NOTYET
 	Bfree *f;
 
 	if(t == &fs->snap || (t != nil && bp.gen < t->memgen)){
 		tracex("killb", bp, getcallerpc(&t), -1);
-		killblk(t, bp);
+		gefs_killblk(t, bp);
 		return;
 	}
 	tracex("freeb", bp, getcallerpc(&t), -1);
-
-	qlock(&fs->bfreelk);
-	while(fs->bfree == nil)
-		rsleep(&fs->bfreerz);
-	f = fs->bfree;
-	fs->bfree = (Bfree*)f->next;
-	qunlock(&fs->bfreelk);
-
+	f = malloc(sizeof(Bfree), M_TEMP, M_WAITOK|M_ZERO);
 	f->bp = bp;
-	limbo(DFbp, f);
-#endif
+	gefs_limbo(DFbp, (Limbo*)f);
 }
 
 void
@@ -915,19 +901,16 @@ gefs_epochstart(int tid)
 void
 gefs_epochend(int tid)
 {
-#ifdef NOTYET
 	ulong le;
 
 	assert(tid >= 0);
 	le = agetl(&fs->lepoch[tid]);
 	aswapl(&fs->lepoch[tid], le &~ Eactive);
-#endif
 }
 
 int
 gefs_epochclean(void)
 {
-#ifdef NOTYET
 	ulong c, e, ge;
 	int i, delay;
 	Limbo *p, *n;
@@ -937,7 +920,7 @@ gefs_epochclean(void)
 	Arena *a;
 	Qent qe;
 
-	if(rw_enter(&fs->epochlk, RW_WRITE | RW_NOSLEEP))
+	if(rw_enter(&fs->epochlk, RW_WRITE|RW_NOSLEEP) != 0)
 		return 0;
 	delay = 0;
 Again:
@@ -947,18 +930,18 @@ Again:
 		e = agetl(&fs->lepoch[i]);
 		if((e & Eactive) && e != (ge | Eactive)){
 			if(c < fs->cmax/4){
-				unlock(&fs->epochlk);
+				rw_exit(&fs->epochlk);
 				return 0;
 			}
 			if(delay == 300)
-				fprint(2, "stalled epoch %lx [worker %d]\n", e, i);
-			sleep(delay++);
+				printf("stalled epoch %lx [worker %d]\n", e, i);
+//			tsleep(delay++);
 			goto Again;
 		}
 	}
 	p = aswapp(&fs->limbo[(ge+1)%3], nil);
 	aswapl(&fs->epoch, (ge+1)%3);
-	unlock(&fs->epochlk);
+	rw_exit(&fs->epochlk);
 
 	for(; p != nil; p = n){
 		n = p->next;
@@ -967,50 +950,53 @@ Again:
 			gefs_closesnap((Tree*)p);
 			break;
 		case DFtree:
-			free(p);
+			free(p, M_TEMP, sizeof(Tree));
 			break;
 		case DFmnt:
-			free(p);
+			free(p, M_TEMP, sizeof(Mount));
 			break;
 		case DFbp:
 			f = (Bfree*)p;
 			a = getarena(f->bp.addr);
+#ifdef NOTYET
 			if((b = cacheget(f->bp.addr)) != nil){
 				setflag(b, Bfreed, Bdirty|Blimbo);
 				dropblk(b);
 			}
+#endif
 			qe.op = Qfree;
 			qe.bp = f->bp;
 			qe.b = nil;
-			qput(a->sync, qe);
+			gefs_qput(a->sync, qe);
+			free(f, M_TEMP, sizeof(Bfree));
+#ifdef NOTYET
 			qlock(&fs->bfreelk);
 			f->next = fs->bfree;
 			fs->bfree = f;
 			rwakeup(&fs->bfreerz);
 			qunlock(&fs->bfreelk);
+#endif
 			break;
 		case DFblk:
 			b = (Blk*)p;
 			qe.op = Qfree;
 			qe.bp = b->bp;
 			qe.b = nil;
-			setflag(b, Bfreed, Bdirty|Blimbo);
+			gefs_setflag(b, Bfreed, Bdirty|Blimbo);
 			a = getarena(b->bp.addr);
 			dropblk(b);
-			qput(a->sync, qe);
+			gefs_qput(a->sync, qe);
 			break;
 		case DFdlist:
 			dl = (Dlist*)p;
-			freedl(dl);
+			gefs_freedl(dl);
 			free(dl, M_TEMP, sizeof(Dlist));
 			break;
 		default:
-			abort();
+			panic("limbo list");
 		}
 		aincl(&fs->nlimbo, -1);
 	}
-	return 1;
-#endif
 	return 1;
 }
 
@@ -1039,7 +1025,7 @@ gefs_enqueue(Blk *b)
 	qe.op = Qwrite;
 	qe.bp = b->bp;
 	qe.b = b;
-	qput(a->sync, qe);
+	gefs_qput(a->sync, qe);
 #endif
 }
 
