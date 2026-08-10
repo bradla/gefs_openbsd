@@ -79,6 +79,7 @@ void	gefs_clunkmount(Mount*);
 Dent*	gefs_getdent(Mount*, vlong, Xdir*);
 void	gefs_clunkdent(Mount*, Dent*);
 void	gefs_touch(Dent*, Msg*);
+int	gefs_vget(struct mount*, ino_t, struct vnode**);
 
 Tree*	gefs_updatesnap(Tree*, char*, int);
 void	gefs_tagsnap(Tree*, char*, int);

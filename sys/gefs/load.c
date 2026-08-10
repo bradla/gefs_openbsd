@@ -103,7 +103,7 @@ gefs_attach(struct mount *mp, char *aname, struct vnode **vpp)
 	Mount *mnt;
 	Dent *de;
 	Tree *t;
-	Fid *f;
+//	Fid *f;
 	char *p;
 	int e;
 	Xdir d;
@@ -146,26 +146,27 @@ gefs_attach(struct mount *mp, char *aname, struct vnode **vpp)
 		vput(vp);
 		return ENOMEM;
 	}
-
-	f = malloc(sizeof(*f), M_TEMP, M_WAITOK | M_ZERO);
-	f->fid = ~0U;
-	f->mnt = mnt;
-	f->qpath = d.qid.path;
-	f->pqpath = d.qid.path;
-	f->mode = -1;
-	f->iounit = Blksz;
-	f->dent = de;
-	f->dir = de;
-	f->uid = 0;
-	f->duid = d.uid;
-	f->dgid = d.gid;
-	f->dmode = d.mode;
-	rw_init(&f->lk, "gefs");
+//
+//	f = malloc(sizeof(*f), M_TEMP, M_WAITOK | M_ZERO);
+//	f->fid = ~0U;
+//	f->mnt = mnt;
+//	f->qpath = d.qid.path;
+//	f->pqpath = d.qid.path;
+//	f->mode = -1;
+//	f->iounit = Blksz;
+//	f->dent = de;
+//	f->dir = de;
+//	f->uid = 0;
+//	f->duid = d.uid;
+//	f->dgid = d.gid;
+//	f->dmode = d.mode;
+//	rw_init(&f->lk, "gefs");
 
 	vp->v_type = VDIR;
 	vp->v_flag |= VROOT;
-	vp->v_data = f;
+	vp->v_data = de;
 	vn_lock(vp, LK_EXCLUSIVE | LK_RETRY);
+	mp->mnt_data = mnt;
 	*vpp = vp;
 	return 0;
 }
@@ -319,7 +320,7 @@ gefs_mount(struct mount *mp, const char *path, void *data,
 	printf("\tblocksize:\t%lld\n", (vlong)Blksz);
 	printf("\tcachesz:\t%lld MiB\n", fs->cmax*Blksz/MiB);
 
-	mp->mnt_data = (void *)fs;
+//	mp->mnt_data = (void *)fs;
 	mp->mnt_flag |= MNT_LOCAL;
 	mp->mnt_stat.f_iosize = Blksz;
 
@@ -379,18 +380,6 @@ gefs_statfs(struct mount *mp, struct statfs *sbp, struct proc *p)
 int
 gefs_start(struct mount *mp, int flags, struct proc *p)
 {
-	return 0;
-}
-
-int
-gefs_vget(struct mount *mp, ino_t ino, struct vnode **vpp)
-{
-	int e;
-
-	if ((e = getnewvnode(VT_UFS, mp, &gefs_vops, vpp)) != 0) {
-		*vpp = NULL;
-		return e;
-	}
 	return 0;
 }
 
