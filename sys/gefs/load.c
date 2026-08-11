@@ -89,8 +89,10 @@ gefs_loadarena(Arena *a, Bptr hd)
 	a->logbuf[1]->ref = 1;
 	gefs_setflag(a->logbuf[0], Bstatic, 0);
 	gefs_setflag(a->logbuf[1], Bstatic, 0);
-	a->h0 = h0;
-	a->h1 = h1;
+	a->h0 = h0->bp;
+	a->h1 = h1->bp;
+	gefs_dropblk(h0);
+	gefs_dropblk(h1);
 	a->used = a->size;
 	return 0;
 }
@@ -186,7 +188,7 @@ gefs_mount(struct mount *mp, const char *path, void *data,
 	char fspec[MNAMELEN];
 	char fname[MNAMELEN];
 	struct disklabel dl;
-	Bptr bhd, btl;
+	Blk *sb0, *sb1;
 	int ok1, ok2;
 	Mount *dump;
 	Arena *a;
@@ -203,6 +205,9 @@ gefs_mount(struct mount *mp, const char *path, void *data,
 		printf("FIXME: only one gefs at a time");
 		return ENODEV;
 	}
+
+	if((fs = emalloc(sizeof(Gefs), 1)) == nil)
+		return ENOMEM;
 
 	if((e = copyinstr(args->fspec, fspec, sizeof(fspec), NULL)) != 0)
 		goto error;
@@ -229,11 +234,9 @@ gefs_mount(struct mount *mp, const char *path, void *data,
 	}
 	eb =DL_GETDSIZE(&dl)*dl.d_secsize;
 	eb = eb - (eb%Blksz) - Blksz;
-	bhd = (Bptr){0, -1, -1};
-	btl = (Bptr){eb, -1, -1};
+	fs->sb0 = (Bptr){0, -1, -1};
+	fs->sb1 = (Bptr){eb, -1, -1};
 
-	if((fs = emalloc(sizeof(Gefs), 1)) == nil)
-		return ENOMEM;
 	if((dump = malloc(sizeof(Mount), M_TEMP, M_WAITOK|M_ZERO)) == NULL)
 		return ENOMEM;
 	rw_init(&dump->lk, IPL_NONE);
@@ -241,7 +244,7 @@ gefs_mount(struct mount *mp, const char *path, void *data,
 
 	fs->dev = devvp;
 
-	rw_init(&fs->lrulk, IPL_NONE);
+	rw_init(&fs->bpinlk, IPL_NONE);
 	rw_init(&fs->synclk, IPL_NONE);
 	rw_init(&fs->mountlk, IPL_NONE);
 	rw_init(&fs->mutlk, IPL_NONE);
@@ -249,14 +252,14 @@ gefs_mount(struct mount *mp, const char *path, void *data,
 
 	fs->snapmnt = dump;
 	fs->narena = 1;
-	fs->sb0 = gefs_getblk(bhd, GBnochk);
-	fs->sb1 = gefs_getblk(btl, GBnochk);
-	if(fs->sb0 == NULL || fs->sb1 == NULL){
+	sb0 = gefs_getblk(fs->sb0, GBnochk);
+	sb1 = gefs_getblk(fs->sb0, GBnochk);
+	if(sb0 == NULL || sb1 == NULL){
 		e = EINVAL;
 		goto error2;
 	}
-	ok1 = gefs_unpacksb(fs, fs->sb0->data, Blksz);
-	ok2 = gefs_unpacksb(fs, fs->sb1->data, Blksz);
+	ok1 = gefs_unpacksb(fs, sb0->data, Blksz);
+	ok2 = gefs_unpacksb(fs, sb1->data, Blksz);
 	if(ok1 == -1)
 		printf("unable to load primary superblock\n");
 	if(ok2 == -1)
@@ -318,19 +321,22 @@ gefs_mount(struct mount *mp, const char *path, void *data,
 	printf("\tlastqgen:\t%lld\n", agetv(&fs->qgen));
 	printf("\tnextgen:\t%lld\n", fs->nextgen);
 	printf("\tblocksize:\t%lld\n", (vlong)Blksz);
-	printf("\tcachesz:\t%lld MiB\n", fs->cmax*Blksz/MiB);
 
 //	mp->mnt_data = (void *)fs;
 	mp->mnt_flag |= MNT_LOCAL;
 	mp->mnt_stat.f_iosize = Blksz;
+	gefs_dropblk(sb0);
+	gefs_dropblk(sb1);
 
 	return 0;
 
 error2:
+	gefs_dropblk(sb0);
+	gefs_dropblk(sb1);
 	free(fs->dlcache, M_TEMP, fs->dlcmax*sizeof(Dlist*));
 	free(fs->arenas, M_TEMP, fs->narena*sizeof(Arena));
-	free(fs, M_TEMP, sizeof(Gefs));
 	free(dump, M_TEMP, sizeof(Mount));
+	free(fs, M_TEMP, sizeof(Gefs));
 error1:
 	VOP_CLOSE(devvp, FREAD, NOCRED, curproc);
 error:

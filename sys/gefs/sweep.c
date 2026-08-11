@@ -27,6 +27,7 @@ int
 gefs_syncfs(void)
 {
 	Mount *mnt;
+	Blk **h0, **h1, *sb0, *sb1;
 	Arena *a;
 	Dlist *dl;
 	Tree *r;
@@ -79,9 +80,12 @@ gefs_syncfs(void)
 	*dl = fs->snapdl;
 	fs->snapdl.hd = Zb;
 	fs->snapdl.tl = Zb;
-	fs->snapdl.ins = nil;
+	fs->snapdl.logsz = 0;
+	fs->snapdl.dirty = 0;
 	traceb("syncdl.dl", dl->hd);
 	traceb("syncdl.rb", fs->snap.bp);
+	h0 = malloc(fs->narena * sizeof(Blk*), M_TEMP, M_WAITOK);
+	h1 = malloc(fs->narena * sizeof(Blk*), M_TEMP, M_WAITOK);
 	for(i = 0; i < fs->narena; i++){
 		a = &fs->arenas[i];
 		qlock(&a->lk);
@@ -94,19 +98,23 @@ gefs_syncfs(void)
 		logbarrier(a, agetv(&fs->qgen));
 		flushlog(a);
 
-		packarena(a->h0->data, Blksz, a);
-		packarena(a->h1->data, Blksz, a);
-		gefs_finalize(a->h0);
-		gefs_finalize(a->h1);
-		fs->arenabp[i] = a->h0->bp;
+		h0[i] = gefs_getblk(a->h0, 0);
+		h1[i] = gefs_getblk(a->h1, 0);
+		packarena(h0[i]->b->b_data, Blksz, a);
+		packarena(h1[i]->b->b_data, Blksz, a);
+		gefs_finalize(h0[i]);
+		gefs_finalize(h1[i]);
+		fs->arenabp[i] = h0[i]->bp;
 		qunlock(&a->lk);
 	}
 	assert(fs->snapdl.hd.addr == -1);
 	traceb("packsb.rb", fs->snap.bp);
-	packsb(fs->sb0->b->b_data, Blksz, fs);
-	packsb(fs->sb1->b->b_data, Blksz, fs);
-	gefs_finalize(fs->sb0);
-	gefs_finalize(fs->sb1);
+	sb0 = gefs_getblk(fs->sb0, 0);
+	sb1 = gefs_getblk(fs->sb1, 0);
+	packsb(sb0->b->b_data, Blksz, fs);
+	packsb(sb1->b->b_data, Blksz, fs);
+	gefs_finalize(sb0);
+	gefs_finalize(sb1);
 	fs->snap.dirty = 0;
 //	epochend(id);
 	qunlock(&fs->mutlk);
@@ -119,7 +127,7 @@ gefs_syncfs(void)
 	 */
 	tracem("arenas0");
 	for(i = 0; i < fs->narena; i++)
-		gefs_enqueue(fs->arenas[i].h0);
+		gefs_enqueue(h0[i]);
 //	wrbarrier();
 
 	/*
@@ -130,8 +138,8 @@ gefs_syncfs(void)
 	 * time around.
          */
 	tracem("supers");
-	gefs_enqueue(fs->sb0);
-	gefs_enqueue(fs->sb1);
+	gefs_enqueue(sb0);
+	gefs_enqueue(sb1);
 //	wrbarrier();
 
 	/*
@@ -141,7 +149,17 @@ gefs_syncfs(void)
          */
 	tracem("arenas1");
 	for(i = 0; i < fs->narena; i++)
-		gefs_enqueue(fs->arenas[i].h1);
+		gefs_enqueue(h1[i]);
+
+	
+	gefs_dropblk(sb0);
+	gefs_dropblk(sb1);
+	for(i = 0; i < fs->narena; i++){
+		gefs_dropblk(h0[i]);
+		gefs_dropblk(h1[i]);
+	}
+	free(h0, M_TEMP, fs->narena * sizeof(Blk*));
+	free(h1, M_TEMP, fs->narena * sizeof(Blk*));
 
 	/*
 	 * Pass 4: clean up the old snap tree's deadlist.

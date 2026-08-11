@@ -113,7 +113,7 @@ enum {
 	Bdirty	= 1 << 0,
 	Bfinal	= 1 << 1,
 	Bfreed	= 1 << 2,
-	Bcached	= 1 << 3,
+	Bpin	= 1 << 3,
 	Bqueued	= 1 << 4,
 	Blimbo	= 1 << 5,
 	Bstatic	= 1 << 6,
@@ -407,12 +407,14 @@ struct Dlist {
 	Dlist	*cnext;	/* cache next entry */
 	Dlist	*cprev;	/* cache prev entry */
 	Dlist	*chain;	/* hash table chain */
-	Blk	*ins;	/* loaded head */
+	int	dirty;	/* need tree update */
+//	Blk	*ins;	/* loaded head */
 
 	vlong	gen;	/* deadlist gen */
 	vlong	bgen;	/* birth gen */
 	Bptr	hd;	/* deadlist head */
 	Bptr	tl;	/* deadlist tail */
+	int	logsz;	/* used space in hd */
 };
 
 struct Errctx {
@@ -543,8 +545,8 @@ struct Gefs {
 	Bptr	*arenabp;
 
 	/* superblocks */
-	Blk	*sb0;	/* primary */
-	Blk	*sb1;	/* backup */
+	Bptr	sb0;	/* primary */
+	Bptr	sb1;	/* backup */
 
 	/* arena allocation */
 	Arena	*arenas;
@@ -590,14 +592,9 @@ struct Gefs {
 	int	dlcount;
 	int	dlcmax;
 
-	/* block lru */
-	struct rwlock	lrulk;
-	char	lrurz;
-	Bucket	*bcache;
-	Blk	*chead;
-	Blk	*ctail;
-	usize	ccount;
-	usize	cmax;
+	/* dirty is not a lock */
+	struct rwlock	bpinlk;
+	Blk		*bpin[128];
 
 	/* preallocated deferred frees */
 	struct rwlock	bfreelk;
@@ -617,8 +614,8 @@ struct Arena {
 	Blk	**queue;
 	int	nqueue;
 	Blk	*logbuf[2];	/* preallocated log pages */
-	Blk	*h0;		/* arena header */
-	Blk	*h1;		/* arena footer */
+	Bptr	h0;		/* arena header */
+	Bptr	h1;		/* arena footer */
 	Blk	**q;		/* write queue */
 	vlong	nq;
 	vlong	size;

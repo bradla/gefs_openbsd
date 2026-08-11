@@ -36,6 +36,54 @@ enum {
 	Ectr,
 };
 
+Blk*
+gefs_cget(uvlong addr)
+{
+	uint32_t h;
+	Blk *p;
+
+	h = gefs_ihash(addr) % nelem(fs->bpin);
+	rw_enter(&fs->bpinlk, RW_READ);
+	for(p = fs->bpin[h]; p != NULL; p = p->cnext)
+		if(p->bp.addr == addr){
+			aincl(&p->ref, 1);
+			break;
+		}
+	rw_exit(&fs->bpinlk);
+	return p;
+}
+
+void
+gefs_pin(Blk *b)
+{
+	uint32_t h;
+
+	if(gefs_checkflag(b, Bpin, 0))
+		return;
+	gefs_setflag(b, Bpin, 0);
+	h = gefs_ihash(b->bp.addr) % nelem(fs->bpin);
+	rw_enter(&fs->bpinlk, RW_WRITE);
+	b->cnext = fs->bpin[h];
+	fs->bpin[h] = b;
+	rw_exit(&fs->bpinlk);
+}
+
+void
+gefs_unpin(Blk *b)
+{
+	uint32_t h;
+	Blk **pp;
+
+	assert(gefs_checkflag(b, Bpin, 0));
+	h = gefs_ihash(b->bp.addr) % nelem(fs->bpin);
+	rw_enter(&fs->bpinlk, RW_WRITE);
+	for(pp = &fs->bpin[h]; *pp != NULL; pp = &(*pp)->cnext)
+		if((*pp)->bp.addr == b->bp.addr)
+			break;
+	*pp = (*pp)->cnext;
+	rw_exit(&fs->bpinlk);
+}
+
 int
 gefs_checkflag(Blk *b, int set, int clr)
 {
@@ -188,14 +236,14 @@ gefs_getarena(vlong b)
 
 	lo = 0;
 	hi = fs->narena;
-	if(b == fs->sb0->bp.addr)
+	if(b == fs->sb0.addr)
 		return &fs->arenas[0];
-	if(b == fs->sb1->bp.addr)
+	if(b == fs->sb1.addr)
 		return &fs->arenas[hi-1];
 	while(1){
 		mid = (hi + lo)/2;
 		a = &fs->arenas[mid];
-		alo = a->h0->bp.addr;
+		alo = a->h0.addr;
 		ahi = alo + a->size + 2*Blksz;
 		if(b < alo)
 			hi = mid-1;
@@ -313,7 +361,7 @@ gefs_logappend(Arena *a, vlong off, vlong len, int op)
 	assert((off & 0xff) == 0);
 	assert(op == LogAlloc || op == LogFree || op == LogSync);
 	if(op != LogSync){
-		start = a->h0->bp.addr;
+		start = a->h0.addr;
 		end = start + a->size + 2*Blksz;
 		assert(off >= start);
 		assert(off < end);
@@ -383,7 +431,7 @@ gefs_loadlog(Arena *a, Bptr bp)
 	traceb("loadlog", bp);
 	b = a->logbuf[0];
 	while(1){
-		bassert(b, gefs_checkflag(b, Bstatic, Bcached));
+		bassert(b, gefs_checkflag(b, Bstatic, Bpin));
 		holdblk(b);
 		b->bp.addr = bp.addr;
 		if(gefs_rawio(b, B_READ) != 0)
@@ -697,6 +745,7 @@ gefs_newdblk(Tree *t, vlong hint, int seq)
 	b->ref = 1;
 	b->b = getblk(fs->dev, bp/DEV_BSIZE, Blksz, 0, INFSLP);
 	gefs_initblk(b, bp, t->memgen, Tdat);
+	gefs_pin(b);
 	return b;
 }
 
@@ -711,6 +760,7 @@ gefs_newblk(Tree *t, int ty)
 	b->ref = 1;
 	b->b = getblk(fs->dev, bp/DEV_BSIZE, Blksz, 0, INFSLP);
 	gefs_initblk(b, bp, t->memgen, ty);
+	gefs_pin(b);
 	return b;
 }
 
@@ -731,6 +781,7 @@ gefs_dupblk(Tree *t, Blk *b)
 	r->logsz = b->logsz;
 	r->alloced = getcallerpc(&t);
 	memcpy(r->b->b_data, b->b->b_data, Blksz);
+	gefs_pin(r);
 	return r;
 }
 
@@ -781,6 +832,8 @@ gefs_getblk(Bptr bp, int flg)
 	Blk *b;
 	int e;
 
+	if((b = gefs_cget(bp.addr)) != NULL)
+		return b;
 	/*
 	 * this sucks a bit; we keep the pinned, until we drop it;
 	 * we're exclusive, but we don't need to be.
@@ -797,6 +850,7 @@ gefs_getblk(Bptr bp, int flg)
 	}
 	b->bp.gen = bp.gen;
 	b->alloced = getcallerpc(&bp);
+	gefs_pin(b);
 	return b;
 }
 
@@ -814,13 +868,15 @@ gefs_dropblk(Blk *b)
 {
 	if(b == nil)
 		return;
-	b->lastdrop = getcallerpc(&b);
 	if(aincl(&b->ref, -1) != 0)
 		return;
 	/* preallocated log buffers are never freed */
 	if(gefs_checkflag(b, Bstatic, 0))
 		return;
-	if(b->b != nil)
+	gefs_unpin(b);
+	if(gefs_checkflag(b, Bdirty, 0))
+		bdwrite(b->b);
+	else
 		brelse(b->b);
 	free(b, M_TEMP, sizeof(Blk));
 }
@@ -926,7 +982,7 @@ gefs_epochclean(void)
 	ge = e & Emask;
 Again:
 	if((e & ~Emask) != 0){
-		if(c < fs->cmax/4){
+		if(c < 128 /*fs->cmax/4*/){
 			rw_exit(&fs->epochlk);
 			return 0;
 		}
@@ -1007,11 +1063,13 @@ Again:
 void
 gefs_enqueue(Blk *b)
 {
-	bassert(b, gefs_checkflag(b, Bdirty, Bqueued|Bstatic));
-	bassert(b, b->bp.addr >= 0);
+	assert(gefs_checkflag(b, Bdirty, Bqueued|Bstatic));
+	assert(b->bp.addr >= 0);
+	assert(b->ref == 1);
 	gefs_finalize(b);
-	printf("enqueue %llx type %d gen %lld\n", b->bp.addr, b->type, b->bp.gen);
-	gefs_syncblk(b);
+//	bawrite(b->b);
+//	printf("enqueue %llx type %d gen %lld\n", b->bp.addr, b->type, b->bp.gen);
+//	gefs_syncblk(b);
 #ifdef NOTYET
 	Arena *a;
 	Qent qe;

@@ -17,15 +17,14 @@ dlflush(Dlist *dl)
 	char kvbuf[512];
 	Msg m;
 
-	if(dl->ins == nil)
+	if(!dl->dirty)
 		return;
 	traceb("dlflush", dl->ins->bp);
-	dl->hd = dl->ins->bp;
 	if(dl->tl.addr == dl->hd.addr)
 		dl->tl = dl->hd;
-	gefs_enqueue(dl->ins);
-	dropblk(dl->ins);
-	dl->ins = nil;
+//	gefs_enqueue(dl->ins);
+//	dropblk(dl->ins);
+	dl->dirty = 0;
 	/* special case: the snap dlist has gen -1, skip it */
 	if(dl->gen != -1){
 		m.op = Oinsert;
@@ -108,9 +107,10 @@ getdl(vlong gen, vlong bgen)
 	/* create a new one if it didn't exist */
 	dl->gen = gen;
 	dl->bgen = bgen;
-	dl->hd.addr = -1;
-	dl->tl.addr = -1;
-	dl->ins = nil;
+	dl->hd = Zb;
+	dl->tl = Zb;
+	dl->dirty = 0;
+//	dl->ins = nil;
 
 	m.op = Oinsert;
 	dlist2kv(dl, &m.p, kvbuf, sizeof(kvbuf));
@@ -136,7 +136,7 @@ putdl(Dlist *dl)
 		fs->dlcount--;
 		dlcachedel(dt, 1);
 		dlflush(dt);
-		assert(dt->ins == nil);
+		assert(!dt->dirty);
 		free(dt, M_TEMP, sizeof(Dlist));
 	}
 
@@ -202,26 +202,24 @@ gefs_splicedl(Dlist *d, Dlist *m)
 	if(m->hd.addr == -1)
 		return;
 	if(d->hd.addr == -1){
-		assert(d->ins == nil);
+		assert(!d->dirty);
 		d->hd = m->hd;
 		d->tl = m->tl;
-		d->ins = m->ins;
-		m->ins = nil;
 	}else{
-		if(m->ins != nil){
-			gefs_enqueue(m->ins);
-			dropblk(m->ins);
-			m->ins = nil;
-		}
+//		if(m->dirty){
+//			gefs_enqueue(m->ins);
+//			dropblk(m->ins);
+//		}
 		b = gefs_getblk(d->tl, 0);
+		gefs_setflag(b, Bdirty, 0);
 		b->logp = m->hd;
 		d->tl = m->tl;
 		assert(d->hd.addr != m->hd.addr);
 		/* dlflush writes the tail, so we shouldn't */
-		if(b != d->ins){
-			gefs_finalize(b);
-			gefs_syncblk(b);
-		}
+//		if(b->bp.addr != dl->hd.addr){
+//			gefs_finalize(b);
+//			gefs_syncblk(b);
+//		}
 		dropblk(b);
 	}
 }
@@ -270,7 +268,7 @@ gefs_deferdl(vlong gen, vlong bgen)
 	dlist2kv(d, &m.p, buf_, Kvmax);
 	gefs_btupsert(&fs->snap, &m, 1);
 	free(buf_, M_TEMP, Kvmax);
-	assert(d->ins == nil);
+	assert(!d->dirty);
 	dlcachedel(d, 1);
 	fs->dlcount--;
 	gefs_splicedl(&fs->snapdl, d);
@@ -643,8 +641,8 @@ gefs_dlsync(void)
 void
 gefs_killblk(Tree *t, Bptr bp)
 {
-	Dlist *dl;
 	Blk *b;
+	Dlist *dl;
 	char *p;
 
 	/* 
@@ -662,23 +660,26 @@ gefs_killblk(Tree *t, Bptr bp)
 //		putdl(dl);
 //		nexterror();
 //	}
-	if(dl->ins == nil || Logspc - dl->ins->logsz < Logslop){
-		b = newblk(&fs->snap, Tdlist);
-		if(dl->ins != nil){
-			gefs_enqueue(dl->ins);
-			dropblk(dl->ins);
-		}
+	if(!dl->dirty || Logspc - dl->logsz < Logslop){
+		b = gefs_newblk(&fs->snap, Tdlist);
 		if(dl->tl.addr == -1)
 			dl->tl = b->bp;
 		b->logp = dl->hd;
 		dl->hd = b->bp;
-		dl->ins = b;
+		dl->dirty = 1;
+		dl->logsz = 0;	
 //		gefs_cacheins(b);
+	}else{
+		b = gefs_getblk(dl->hd, 0);
 	}
-	p = dl->ins->data + dl->ins->logsz;
-	dl->ins->logsz += 8;
-	gefs_setflag(dl->ins, Bdirty, 0);
+	
+	p = b->data + dl->logsz;
+	dl->logsz += 8;
+	gefs_setflag(b, Bdirty, 0);
 	PACK64(p, bp.addr);
 //	poperror();
+	/* hack: we want to cache it, so finalize and toss it in the queue */
+	gefs_finalize(b);
+	gefs_dropblk(b);
 	putdl(dl);
 }
