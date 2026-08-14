@@ -500,10 +500,9 @@ gefs_flushlog(Arena *a)
 	gefs_syncblk(a->logtl);
 }
 
-void
+int
 gefs_compresslog(Arena *a)
 {
-#ifdef NOTYET
 	int i, nr, nblks, nlog;
 	vlong sz, *blks;
 	Blk *b;
@@ -520,7 +519,7 @@ gefs_compresslog(Arena *a)
 	sz = 0;
 	nr = 0;
 	nlog = 0;
-	for(r = (Arange*)avlmin(a->free); r != nil; r = (Arange*)avlnext(r)){
+	for(r = (Arange*)avlmin(a->free); r != nil; r = (Arange*)avlnext((Avl*)r)){
 		sz += 16;
 		nr++;
 	}
@@ -535,36 +534,36 @@ gefs_compresslog(Arena *a)
 	 * splitting or inserting new ones.
 	 */
 	nblks = (sz+Logspc)/(Logspc - Logslop) + 16*nr/(Logspc-Logslop) + 1;
-	if((blks = calloc(nblks, sizeof(vlong))) == nil)
-		error(Enomem);
-	if(waserror()){
-		free(blks);
-		nexterror();
-	}
+	if((blks = malloc(nblks*sizeof(vlong), M_TEMP, M_ZERO)) == nil)
+		return ENOMEM;
+//	if(waserror()){
+//		free(blks);
+//		nexterror();
+//	}
 	for(i = 0; i < nblks; i++){
-		blks[i] = blkalloc_lk(a, 1);
+		blks[i] = gefs_blkalloc_lk(a, 1);
 		if(blks[i] == -1)
 			error(Efull);
 	}
 
 	/* fill up the log with the ranges from the tree */
 	i = 0;
-	b = mklogblk(a, blks[i++]);
-	for(r = (Arange*)avlmin(a->free); r != nil; r = (Arange*)avlnext(r)){
+	b = gefs_mklogblk(a, blks[i++]);
+	for(r = (Arange*)avlmin(a->free); r != nil; r = (Arange*)avlnext((Avl*)r)){
 		if(b->logsz >= Logspc - Logslop){
 			b->logp = (Bptr){blks[i], -1, -1};
-			finalize(b);
+			gefs_finalize(b);
 			gefs_syncblk(b);
 			dropblk(b);
 			nlog++;
-			b = mklogblk(a, blks[i++]);
+			b = gefs_mklogblk(a, blks[i++]);
 		}
 		p = b->data + b->logsz;
 		PACK64(p+0, r->off|LogFree);
 		PACK64(p+8, r->len);
 		b->logsz += 16;
 	}
-	finalize(b);
+	gefs_finalize(b);
 	gefs_syncblk(b);
 
 	/*
@@ -584,10 +583,10 @@ gefs_compresslog(Arena *a)
 
 	/* May add blocks to new log */
 	for(; i < nblks; i++)
-		blkdealloc_lk(a, blks[i]);
-	poperror();
-	free(blks);
-#endif
+		gefs_blkdealloc_lk(a, blks[i]);
+//	poperror();
+	free(blks, nblks*sizeof(vlong), M_TEMP);
+	return 0;
 }
 
 int

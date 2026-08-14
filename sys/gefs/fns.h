@@ -96,7 +96,7 @@ void	loadlog(Arena*, Bptr);
 void	flushlog(Arena*);
 int	scandead(Dlist*, int, void(*)(Bptr, void*), void*);
 int	endfs(void);
-void	gefs_compresslog(Arena*);
+int	gefs_compresslog(Arena*);
 void	gefs_dlsync(void);
 void	setval(Blk*, Kvp*);
 
