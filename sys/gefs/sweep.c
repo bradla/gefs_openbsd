@@ -16,6 +16,7 @@
 #include <sys/disk.h>
 #include <sys/dkio.h>
 #include <sys/stdint.h>
+#include <sys/kthread.h>
 
 #include "u.h"
 #include "avl.h"
@@ -100,8 +101,8 @@ gefs_syncfs(void)
 
 		h0[i] = gefs_getblk(a->h0, 0);
 		h1[i] = gefs_getblk(a->h1, 0);
-		packarena(h0[i]->b->b_data, Blksz, a);
-		packarena(h1[i]->b->b_data, Blksz, a);
+		packarena(h0[i]->data, Blksz, a);
+		packarena(h1[i]->data, Blksz, a);
 		gefs_finalize(h0[i]);
 		gefs_finalize(h1[i]);
 		fs->arenabp[i] = h0[i]->bp;
@@ -111,8 +112,8 @@ gefs_syncfs(void)
 	traceb("packsb.rb", fs->snap.bp);
 	sb0 = gefs_getblk(fs->sb0, 0);
 	sb1 = gefs_getblk(fs->sb1, 0);
-	packsb(sb0->b->b_data, Blksz, fs);
-	packsb(sb1->b->b_data, Blksz, fs);
+	packsb(sb0->data, Blksz, fs);
+	packsb(sb1->data, Blksz, fs);
 	gefs_finalize(sb0);
 	gefs_finalize(sb1);
 	fs->snap.dirty = 0;
@@ -379,23 +380,26 @@ gefs_sweep(void *p)
 		case AOclrcfg:
 			setconf(Odelete, am->snap, am->key, "");
 			break;
-//		case AOhalt:
-//			if(!agetl(&fs->rdonly)){
-//				aincl(&fs->rdonly, 1);
-//				/* cycle through all epochs to clear them.  */
-//				for(i = 0; i < 3; i++)
-//					while(!gefs_epochclean())
-//						/* nothing */;
+		case AOhalt:
+			if(!agetl(&fs->rdonly)){
+				aincl(&fs->rdonly, 1);
+				/* cycle through all epochs to clear them.  */
+				for(i = 0; i < 3; i++)
+					while(!gefs_epochclean())
+						/* nothing */;
 //				if(waserror()){
 //					fprint(2, "halt failed: %s\n", errmsg());
 //					break;
 //				}
-//				gefs_syncfs();
-//			}
-//			printf("gefs: ending\n");
-//			postnote(PNGROUP, getpid(), "halted");
-//			exits(nil);
-//			break;
+				gefs_syncfs();
+			}
+			printf("gefs: ending\n");
+			rw_enter(&fs->quitlk, RW_WRITE);
+			fs->quitrz = 1;
+			wakeup(&fs->quitrz);
+			rw_exit(&fs->quitlk);
+			kthread_exit(0);
+			break;
 		case AOsync:
 			tracem("syncreq");
 //			if(waserror()){

@@ -68,7 +68,7 @@ gefs_loadarena(Arena *a, Bptr hd)
 		h1 = gefs_getblk(bp, GBnochk);
 
 	unpackarena(a, b->data, Arenasz);
-	rw_init(&a->lk, "gefsarena");
+	rw_init(&a->lk, IPL_NONE);
 	if((a->free = avlcreate(gefs_rangecmp)) == nil)
 		return -1;
 
@@ -249,6 +249,7 @@ gefs_mount(struct mount *mp, const char *path, void *data,
 	rw_init(&fs->mountlk, IPL_NONE);
 	rw_init(&fs->mutlk, IPL_NONE);
 	rw_init(&fs->bfreelk, IPL_NONE);
+	rw_init(&fs->quitlk, IPL_NONE);
 
 	fs->snapmnt = dump;
 	fs->narena = 1;
@@ -297,7 +298,7 @@ gefs_mount(struct mount *mp, const char *path, void *data,
 		Arange *fr;
 
 		a = &fs->arenas[i];
-		loadlog(a, a->loghd);
+		gefs_loadlog(a, a->loghd);
 		/* XXX bringup */
 		fmax = (Arange*)avlmax(a->free);
 		printf("\tarena %d: loghd %llx nlog %lld size %lld used %lld freetop %llx snaproot %llx\n",
@@ -346,12 +347,22 @@ error:
 int
 gefs_unmount(struct mount *mp, int mntflags, struct proc *p)
 {
+	Amsg *am;
 	int flags = 0;
 	int e;
 
 	printf("gefs_unmount\n");
 	if (mntflags & MNT_FORCE)
 		flags |= FORCECLOSE;
+
+	am = malloc(sizeof(Amsg), M_TEMP, M_WAITOK|M_ZERO);
+	am->op = AOhalt;
+	rw_enter(&fs->quitlk, RW_WRITE);
+	fs->quitrz = 0;
+	gefs_chsend(fs->admchan, am);
+	while(fs->quitrz == 0)
+		rwsleep(&fs->quitrz, &fs->quitlk, IPL_NONE, "gefsquit", 0);
+	rw_exit(&fs->quitlk);
 
 	if ((e = vflush(mp, NULL, flags)) != 0)
 		return e;

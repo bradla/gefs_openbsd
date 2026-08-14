@@ -559,6 +559,9 @@ struct Gefs {
 	struct rwlock	synclk;
 	char		syncrz;
 
+	struct rwlock	quitlk;
+	char		quitrz;
+
 	struct rwlock	mountlk;
 	Aptr	mounts;	/* Mount* */
 	Mount	*snapmnt;
