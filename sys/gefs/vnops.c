@@ -522,6 +522,7 @@ gefs_create1(struct vnode *dvp, struct vnode **vpp,
     struct componentname *cnp, struct vattr *vap, int isdir)
 {
 	char *p, buf[Kvmax], upkbuf[Keymax], upvbuf[Maxent], name[Keymax];
+	struct timespec now;
 	int nm, dgid, perm, e;
 	Mount *mnt;
 	Dent *de, *pde;
@@ -565,12 +566,13 @@ gefs_create1(struct vnode *dvp, struct vnode **vpp,
 		d.qid.type |= GEFS_QTEXCL;
 	if(perm & GEFS_DMTMP)
 		d.qid.type |= GEFS_QTTMP;
+	nanotime(&now);
 	d.qid.path = fs->nextqid++;
 	d.qid.vers = 0;
 	d.mode = perm;
 	snprintf(name, sizeof(name), "%.*s", (int)cnp->cn_namelen, cnp->cn_nameptr);
 	d.name = name;
-	d.atime = 0;	/* TODO: nsec() */
+	d.atime = SEC_TO_NSEC(now.tv_sec) + now.tv_nsec;
 	d.mtime = d.atime;
 	d.length = 0;
 	d.uid = cnp->cn_cred->cr_uid;
@@ -892,7 +894,7 @@ gefs_write(void *v)
 	struct vop_write_args *ap = v;
 	struct vnode *vp = ap->a_vp;
 	struct uio *uio = ap->a_uio;
-//	Fid *f = vp->v_data;
+	struct timespec now;
 	Dent *dent;
 	Mount *mnt;
 	int e;
@@ -962,8 +964,9 @@ gefs_write(void *v)
 		p += 8;
 		dent->d.length = o;
 	}
+	nanotime(&now);
 	sbuf[0] |= Owmtime;
-	dent->d.mtime = 0; //nsec();
+	dent->d.mtime = SEC_TO_NSEC(now.tv_sec) + now.tv_nsec;
 	PACK64(p, dent->d.mtime);
 	p += 8;
 	sbuf[0] |= Owmuid;
