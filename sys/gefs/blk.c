@@ -643,13 +643,17 @@ gefs_blkalloc_lk(Arena *a, int seq)
 }
 
 void
-gefs_blkdealloc_lk(Arena *a, vlong b)
+gefs_blkdealloc_lk(Arena *a, vlong ba)
 {
-#ifdef NOTYET
-	cachedel(b);
-#endif
-	gefs_logappend(a, b, Blksz, LogFree);
-	gefs_freerange(a->free, b, Blksz);
+	struct buf *b;
+
+	if(incore(fs->dev, ba/DEV_BSIZE) != NULL){
+		b = getblk(fs->dev, ba/DEV_BSIZE, Blksz, 0, INFSLP);
+		SET(b->b_flags, B_INVAL);
+		brelse(b);
+	}
+	gefs_logappend(a, ba, Blksz, LogFree);
+	gefs_freerange(a->free, ba, Blksz);
 	a->used -= Blksz;
 }
 
@@ -966,12 +970,12 @@ gefs_epochclean(void)
 {
 	ulong c, e, ge;
 	int delay;
+	vlong ba;
 	Limbo *p, *n;
 	Dlist *dl;
 	Blk *b;
 	Bfree *f;
 	Arena *a;
-	Qent qe;
 
 	if(rw_enter(&fs->epochlk, RW_WRITE|RW_NOSLEEP) != 0)
 		return 0;
@@ -1017,34 +1021,20 @@ Again:
 		case DFbp:
 			f = (Bfree*)p;
 			a = getarena(f->bp.addr);
-#ifdef NOTYET
-			if((b = cacheget(f->bp.addr)) != nil){
-				setflag(b, Bfreed, Bdirty|Blimbo);
-				dropblk(b);
-			}
-#endif
-			qe.op = Qfree;
-			qe.bp = f->bp;
-			qe.b = nil;
-			gefs_qput(a->sync, qe);
+			rw_enter(&a->lk, RW_WRITE);
+			gefs_blkdealloc_lk(a, f->bp.addr);
+			rw_exit(&a->lk);
 			free(f, M_TEMP, sizeof(Bfree));
-#ifdef NOTYET
-			qlock(&fs->bfreelk);
-			f->next = fs->bfree;
-			fs->bfree = f;
-			rwakeup(&fs->bfreerz);
-			qunlock(&fs->bfreelk);
-#endif
 			break;
 		case DFblk:
 			b = (Blk*)p;
-			qe.op = Qfree;
-			qe.bp = b->bp;
-			qe.b = nil;
+			ba = b->bp.addr;
+			a = getarena(ba);
 			gefs_setflag(b, Bfreed, Bdirty|Blimbo);
-			a = getarena(b->bp.addr);
 			dropblk(b);
-			gefs_qput(a->sync, qe);
+			rw_enter(&a->lk, RW_WRITE);
+			gefs_blkdealloc_lk(a, ba);
+			rw_exit(&a->lk);
 			break;
 		case DFdlist:
 			dl = (Dlist*)p;

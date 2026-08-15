@@ -1149,7 +1149,7 @@ Out:
 }
 
 static void
-freepath(Tree *t, Path *path, int npath, int ok)
+freepath(Tree *t, Path *path, int npath, int ok, size_t pathsz)
 {
 	Path *p;
 
@@ -1160,7 +1160,7 @@ freepath(Tree *t, Path *path, int npath, int ok)
 		dropblk(p->nl);
 		dropblk(p->nr);
 	}
-	free(path, M_TEMP, npath * sizeof(Path));
+	free(path, M_TEMP, pathsz);
 }
 
 /*
@@ -1269,6 +1269,7 @@ int
 gefs_btupsert(Tree *t, Msg *msg, int nmsg)
 {
 	int i, npath, npull, dh, sz, height, degen;
+	size_t pathsz;
 	Path *path, *rp;
 	Blk *b, *rb;
 	Kvp sep;
@@ -1303,7 +1304,8 @@ Again:
 	 * split, so we allocate room for one extra
 	 * node in the path.
 	 */
-	if((path = malloc((height + 2) * sizeof(Path), M_TEMP, M_NOWAIT | M_ZERO)) == nil)
+	pathsz = (height + 2) * sizeof(Path);
+	if((path = malloc(pathsz, M_TEMP, M_NOWAIT | M_ZERO)) == nil)
 		error("path failed");
 //	poperror();
 //	if(waserror()){
@@ -1371,7 +1373,7 @@ Again:
 	unlock(&t->lk);
 
 	npull += rp->npull;
-	freepath(t, path, npath, 1);
+	freepath(t, path, npath, 1, pathsz);
 //	poperror();
 
 	if(npull != nmsg || degen){
