@@ -37,20 +37,6 @@ Blk*	gefs_holdblk(Blk*);
 void	gefs_dropblk(Blk*);
 int	gefs_rawio(Blk*, int);
 
-#define newblk		gefs_newblk
-#define newdblk		gefs_newdblk
-#define dupblk		gefs_dupblk
-#define getroot		gefs_getroot
-#define holdblk		gefs_holdblk
-#define dropblk		gefs_dropblk
-#define loadarena	gefs_loadarena
-#define loadlog		gefs_loadlog
-#define broke		gefs_broke
-#define flushlog	gefs_flushlog
-#define getarena	gefs_getarena
-#define compresslog	gefs_compresslog
-#define logbarrier	gefs_logbarrier
-
 void	lrutop(Blk*);
 void	lrubot(Blk*);
 
@@ -66,7 +52,7 @@ int	gefs_epochclean(void);
 void	gefs_limbo(int op, Limbo*);
 void	gefs_freeblk(Tree*, Blk*);
 void	gefs_freebp(Tree*, Bptr);
-int	logbarrier(Arena *, vlong);
+int	gefs_logbarrier(Arena *, vlong);
 void	gefs_killblk(Tree*, Bptr);
 ushort	gefs_blkfill(Blk*);
 uvlong	gefs_blkhash(Blk*);
@@ -90,10 +76,10 @@ Tree*	gefs_opensnap(char*, int*);
 void	gefs_closesnap(Tree*);
 void	reamfs(char*);
 void	growfs(char*);
-int	loadarena(Arena*, Bptr);
+int	gefs_loadarena(Arena*, Bptr);
 void	loadfs(char*);
-void	loadlog(Arena*, Bptr);
-void	flushlog(Arena*);
+void	gefs_loadlog(Arena*, Bptr);
+void	gefs_flushlog(Arena*);
 int	scandead(Dlist*, int, void(*)(Bptr, void*), void*);
 int	endfs(void);
 int	gefs_compresslog(Arena*);
@@ -153,12 +139,7 @@ int	checkfs(int);
 //label_t*	_waserror(void);
 //_Noreturn void	error(char*, ...);
 #define error(...)	panic("%s", __VA_ARGS__)
-_Noreturn void	broke(char*, ...);
-_Noreturn void	nexterror(void);
-//#define waserror()	(setjmp(_waserror()))
-#define errmsg()	((*errctx)->err)
-//#define	poperror()	assert((*errctx)->nerrlab-- > 0)
-#define estacksz()	((*errctx)->nerrlab)
+_Noreturn void	gefs_broke(char*, ...);
 void	writetrace(void*, vlong);
 void	_trace(char*, Bptr, vlong, vlong);
 char*	packstr(char*, char*, char*, int);
@@ -221,15 +202,7 @@ void	gefs_rshowblk(Blk*, int, int);
 int	gefs_allocvp(struct mount*, struct vnode**, vlong);
 
 /* Plan 9 compatibility */
-#define lock(lk)	rw_enter_write(lk)
-#define unlock(lk)	rw_exit_write(lk)
 #define ASSERT_LOCKED(lk)	assert(rw_status(lk) != 0)
-#define qlock(lk)	rw_enter_write(lk)
-#define qunlock(lk)	rw_exit_write(lk)
-#define aincl(p, v)	atomic_add_int_nv((p), (v))
-#define aswapl(p, v)	atomic_swap_uint((p), (v))
-#define aswapp(p, v)	atomic_swap_ptr((p), (v))
-#define agetl(p)	atomic_load_int(p)
 #define agetv(p)	((vlong)atomic_load_long((void*)p))
 #define agetp(p)	(*(p))
 #define acasp(p, o, n)	atomic_cas_ptr(p, o, n)

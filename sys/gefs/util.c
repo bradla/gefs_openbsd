@@ -77,3 +77,8 @@ gefs_broke(char *fmt, ...)
 	va_end(ap);
 	panic("gefs: %s", buf);
 }
+
+void
+gefs_atomic_load_vlong(vlong *v)
+{
+}

@@ -311,7 +311,7 @@ gefs_rshowblk(Blk *b, int indent, int recurse)
 				c = gefs_getblk(bp, 0);
 				if(recurse)
 					gefs_rshowblk(c, indent + 1, 1);
-				dropblk(c);
+				gefs_dropblk(c);
 			}else{
 				printf("%.*s[%03d]|", 4*indent, spc, i);
 				gefs_dump_kvp(&kv, 0);
@@ -355,7 +355,7 @@ gefs_dump_bp(Bptr bp, int recurse)
 
 	b = gefs_getblk(bp, GBnochk);
 	gefs_rshowblk(b, 0, recurse);
-	dropblk(b);
+	gefs_dropblk(b);
 }
 
 void

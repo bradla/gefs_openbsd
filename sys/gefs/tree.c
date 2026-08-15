@@ -457,11 +457,11 @@ setb(Blk **dst, Tree *t, Blk *b)
 {
 	if(*dst != nil){
 		gefs_freeblk(t, *dst);
-		dropblk(*dst);
+		gefs_dropblk(*dst);
 	}
 	if(b->nval == 0){
 		gefs_freeblk(t, b);
-		dropblk(b);
+		gefs_dropblk(b);
 		*dst = nil;
 	}else{
 		gefs_enqueue(b);
@@ -517,7 +517,7 @@ updateleaf(Tree *t, Path *up, Path *p)
 	 */
 	full = 0;
 	spc = Leafspc - gefs_blkfill(b);
-	n = newblk(t, b->type);
+	n = gefs_newblk(t, b->type);
 	assert(i >= 0 && j >= 0);
 	while(i < b->nval || j < up->hi){
 		if(i >= b->nval)
@@ -612,7 +612,7 @@ updatepiv(Tree *t, Path *up, Path *p, Path *pp)
 	Msg m, u;
 
 	b = p->b;
-	n = newblk(t, b->type);
+	n = gefs_newblk(t, b->type);
 	for(i = 0; i < b->nval; i++){
 		if(pp != nil && i == p->midx){
 			copyup(n, pp, nil);
@@ -714,8 +714,8 @@ splitleaf(Tree *t, Path *up, Path *p)
 //		efreeblk(t, r);
 //		nexterror();
 //	}
-	l = newblk(t, b->type);
-	r = newblk(t, b->type);
+	l = gefs_newblk(t, b->type);
+	r = gefs_newblk(t, b->type);
 
 	d = l;
 	i = 0;
@@ -828,8 +828,8 @@ splitpiv(Tree *t, Path *up, Path *p, Path *pp)
 //		efreeblk(t, r);
 //		nexterror();
 //	}
-	l = newblk(t, b->type);
-	r = newblk(t, b->type);
+	l = gefs_newblk(t, b->type);
+	r = gefs_newblk(t, b->type);
 	d = l;
 	copied = 0;
 	halfsz = (2*b->nval + b->valsz)/2;
@@ -874,7 +874,7 @@ merge(Tree *t, Path *p, Path *pp, int idx, Blk *a, Blk *b)
 	Msg m;
 	int i;
 
-	d = newblk(t, a->type);
+	d = gefs_newblk(t, a->type);
 	for(i = 0; i < a->nval; i++){
 		getval(a, i, &m.p);
 		setval(d, &m.p);
@@ -936,8 +936,8 @@ rotate(Tree *t, Path *p, Path *pp, int midx, Blk *a, Blk *b, int halfpiv)
 //		efreeblk(t, r);
 //		nexterror();
 //	}
-	l = newblk(t, a->type);
-	r = newblk(t, a->type);
+	l = gefs_newblk(t, a->type);
+	r = gefs_newblk(t, a->type);
 	d = l;
 	sz = 0;
 	sp = 0;
@@ -1031,11 +1031,11 @@ trybalance(Tree *t, Path *p, Path *pp, int idx)
 
 	l = nil;
 	r = nil;
-	m = holdblk(pp->nl);
+	m = gefs_holdblk(pp->nl);
 //	if(waserror()){
-//		dropblk(m);
-//		dropblk(l);
-//		dropblk(r);
+//		gefs_dropblk(m);
+//		gefs_dropblk(l);
+//		gefs_dropblk(r);
 //		nexterror();
 //	}
 	spc = (m->type == Tleaf) ? Leafspc : Pivspc;
@@ -1058,9 +1058,9 @@ trybalance(Tree *t, Path *p, Path *pp, int idx)
 		}
 	}
 Done:
-	dropblk(m);
-	dropblk(l);
-	dropblk(r);
+	gefs_dropblk(m);
+	gefs_dropblk(l);
+	gefs_dropblk(r);
 //	poperror();
 }
 
@@ -1138,7 +1138,7 @@ flush(Tree *t, Path *path, int npath)
 	}
 	if(pp->nl != nil && pp->nr != nil){
 		rp = &path[0];
-		rp->nl = newblk(t, Tpivot);
+		rp->nl = gefs_newblk(t, Tpivot);
 		rp->npull = pp->npull;
 		rp->pullsz = pp->pullsz;
 		copyup(rp->nl, pp, nil);
@@ -1156,9 +1156,9 @@ freepath(Tree *t, Path *path, int npath, int ok, size_t pathsz)
 	for(p = path; p != path + npath; p++){
 		if(ok && p->b != nil)
 			gefs_freeblk(t, p->b);
-		dropblk(p->b);
-		dropblk(p->nl);
-		dropblk(p->nr);
+		gefs_dropblk(p->b);
+		gefs_dropblk(p->nl);
+		gefs_dropblk(p->nr);
 	}
 	free(path, M_TEMP, pathsz);
 }
@@ -1216,7 +1216,7 @@ fastupsert(Tree *t, Blk *b, Msg *msg, int nmsg)
 	char *p;
 	Blk *r;
 
-	if((r = dupblk(t, b)) == nil)
+	if((r = gefs_dupblk(t, b)) == nil)
 		error("dup failed");
 
 	nbuf = r->nbuf;
@@ -1254,14 +1254,14 @@ fastupsert(Tree *t, Blk *b, Msg *msg, int nmsg)
 	}
 	gefs_enqueue(r);
 
-	lock(&t->lk);
+	rw_enter(&t->lk, RW_WRITE);
 	t->bp = r->bp;
 	t->dirty = 1;
-	unlock(&t->lk);
+	rw_exit(&t->lk);
 
 	gefs_freeblk(t, b);
-	dropblk(b);
-	dropblk(r);
+	gefs_dropblk(b);
+	gefs_dropblk(r);
 }
 	
 
@@ -1276,7 +1276,7 @@ gefs_btupsert(Tree *t, Msg *msg, int nmsg)
 	Bptr bp;
 
 	ASSERT_LOCKED(&fs->mutlk);
-	if(agetl(&fs->rdonly))
+	if(atomic_load_int(&fs->rdonly))
 		error(Erdonly);
 	sz = 0;
 	gefs_stablesort(msg, nmsg);
@@ -1288,10 +1288,10 @@ gefs_dump_msg(&msg[i], 0); printf("\n");
 	}
 	npull = 0;
 Again:
-	b = getroot(t, &height);
+	b = gefs_getroot(t, &height);
 //	if(waserror()){
 //		aincl(&fs->rdonly, 1);
-//		dropblk(b);
+//		gefs_dropblk(b);
 //		nexterror();
 //	}
 	if(npull == 0 && b->type == Tpivot && b->nval > 1 && !filledbuf(b, nmsg, sz)){
@@ -1365,12 +1365,12 @@ Again:
 
 	bassert(rb, rb->bp.addr != 0);
 
-	lock(&t->lk);
+	rw_enter(&t->lk, RW_WRITE);
 	traceb("setroot", rb->bp);
 	t->ht += dh;
 	t->bp = rb->bp;
 	t->dirty = 1;
-	unlock(&t->lk);
+	rw_exit(&t->lk);
 
 	npull += rp->npull;
 	freepath(t, path, npath, 1, pathsz);
@@ -1384,15 +1384,15 @@ Again:
 }
 
 Blk*
-getroot(Tree *t, int *h)
+gefs_getroot(Tree *t, int *h)
 {
 	Bptr bp;
 
-	lock(&t->lk);
+	rw_enter(&t->lk, RW_WRITE);
 	bp = t->bp;
 	if(h != nil)
 		*h = t->ht;
-	unlock(&t->lk);
+	rw_exit(&t->lk);
 
 	return gefs_getblk(bp, 0);
 }
@@ -1409,13 +1409,13 @@ btlookup(Tree *t, Key *k, Kvp *r, char *buf, int nbuf)
 	Bptr bp;
 	Msg m;
 
-	b = getroot(t, &h);
+	b = gefs_getroot(t, &h);
 	if((p = malloc(h * sizeof(Blk*), M_TEMP, M_NOWAIT | M_ZERO)) == nil){
-		dropblk(b);
+		gefs_dropblk(b);
 		return ENOMEM;
 	}
 	ok = 0;
-	p[0] = holdblk(b);
+	p[0] = gefs_holdblk(b);
 	for(i = 1; i < h; i++){
 		if(blksearch(p[i-1], k, r, &same) == -1)
 			break;
@@ -1444,8 +1444,8 @@ btlookup(Tree *t, Key *k, Kvp *r, char *buf, int nbuf)
 		}
 	}
 	for(i = 0; i < h; i++)
-		dropblk(p[i]);
-	dropblk(b);
+		gefs_dropblk(p[i]);
+	gefs_dropblk(b);
 	free(p, M_TEMP, h * sizeof(Blk*));
 	err = ok ? 0 : ENOENT;
 	return err;
@@ -1479,9 +1479,9 @@ btenter(Tree *t, Scan *s)
 
 	if(s->donescan)
 		return 0;
-	b = getroot(t, &s->ht);
+	b = gefs_getroot(t, &s->ht);
 	if((s->path = malloc(s->ht * sizeof(Scanp), M_TEMP, M_NOWAIT | M_ZERO)) == nil){
-		dropblk(b);
+		gefs_dropblk(b);
 		return ENOMEM;
 	}
 	p = s->path;
@@ -1540,7 +1540,7 @@ Again:
 			return 0;
 		}
 		if(p[i].b != nil)
-			dropblk(p[i].b);
+			gefs_dropblk(p[i].b);
 		p[i].b = nil;
 		p[i].vi = 0;
 		p[i].bi = 0;
@@ -1608,7 +1608,7 @@ btexit(Scan *s)
 	int i;
 
 	for(i = 0; i < s->ht; i++)
-		dropblk(s->path[i].b);
+		gefs_dropblk(s->path[i].b);
 	free(s->path, M_TEMP, s->ht * sizeof(Scanp));
 	s->path = nil;
 	s->ht = 0;

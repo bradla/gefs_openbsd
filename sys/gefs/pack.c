@@ -23,7 +23,7 @@ unpackstr(char *p, char *e, char **s)
 	assert(e - p >= 3);
 	n = UNPACK16(p);
 	if(e - p < n + 3 || p[n+2] != 0)
-		broke(Efs);
+		panic("broken string");
 	*s = p+2;
 	return p+3+n;
 }
@@ -140,9 +140,9 @@ kv2dir(Kvp *kv, Xdir *d)
 	d->muid		= UNPACK32(v);	v += 4;
 	assert(v <= ev);
 	if(k != ek)
-		broke(Efs);
+		panic("broken dir");
 	if(v != ev)
-		broke(Efs);
+		panic("broken dir");
 }
 
 void

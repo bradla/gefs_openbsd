@@ -181,7 +181,7 @@ gefs_freedl(Dlist *dl)
 //		a = getarena(qe.bp.addr);
 //		qput(a->sync, qe);
 		traceb("dlfreeb", qe.bp);
-		dropblk(b);
+		gefs_dropblk(b);
 	}
 }
 
@@ -220,7 +220,7 @@ gefs_splicedl(Dlist *d, Dlist *m)
 //			gefs_finalize(b);
 //			gefs_syncblk(b);
 //		}
-		dropblk(b);
+		gefs_dropblk(b);
 	}
 }
 
@@ -440,10 +440,10 @@ gefs_tagsnap(Tree *t, char *name, int flg)
 		k.k = buf[0];
 		k.nk = p - buf[0];
 		if(btlookup(&fs->snap, &k, &kv, buf[0], sizeof(buf[0])) != 0)
-			broke(Efs);
+			panic("snap missing kvp");
 		unpacktree(&c, kv.v.v, kv.v.nv);
 
-		aswapl(&n.memref, 1);
+		atomic_swap_uint(&n.memref, 1);
 		n.dirty = 0;
 		n.nlbl = 1;
 		n.nref = 0;
@@ -499,7 +499,7 @@ gefs_updatesnap(Tree *o, char *lbl, int flg)
 
 	tracex("updatesnap", o->bp, o->memgen, getcallerpc(&o));
 	t = malloc(sizeof(Tree), M_TEMP, M_WAITOK|M_ZERO);
-	aswapl(&t->memref, 1);
+	atomic_swap_uint(&t->memref, 1);
 	t->dirty = 0;
 
 	t->nlbl = 1;
@@ -559,7 +559,7 @@ opentree(vlong gen)
 	for(mnt = agetp(&fs->mounts); mnt != nil; mnt = mnt->next){
 		t = agetp(&mnt->root);
 		if(t->gen == gen){
-			aincl(&t->memref, 1);
+			atomic_add_int_nv(&t->memref, 1);
 			return t;
 		}
 	}
@@ -573,9 +573,9 @@ opentree(vlong gen)
 	k.k = buf;
 	k.nk = p - buf;
 	if(btlookup(&fs->snap, &k, &kv, buf, sizeof(buf)) != 0)
-		broke(Efs);
+		panic("missing tree");
 	unpacktree(t, kv.v.v, kv.v.nv);
-	aswapl(&t->memref, 1);
+	atomic_swap_uint(&t->memref, 1);
 	t->memgen = fs->nextgen++;
 //	poperror();
 	return t;

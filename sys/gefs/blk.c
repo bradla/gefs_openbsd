@@ -46,7 +46,7 @@ gefs_cget(uvlong addr)
 	rw_enter(&fs->bpinlk, RW_READ);
 	for(p = fs->bpin[h]; p != NULL; p = p->cnext)
 		if(p->bp.addr == addr){
-			aincl(&p->ref, 1);
+			atomic_add_int_nv(&p->ref, 1);
 			break;
 		}
 	rw_exit(&fs->bpinlk);
@@ -89,7 +89,7 @@ gefs_checkflag(Blk *b, int set, int clr)
 {
 	long v;
 
-	v = agetl(&b->flag);
+	v = atomic_load_int(&b->flag);
 	return (v & (set|clr)) == set;
 }
 
@@ -99,7 +99,7 @@ gefs_setflag(Blk *b, int set, int clr)
 	long ov, nv;
 
 	while(1){
-		ov = agetl(&b->flag);
+		ov = atomic_load_int(&b->flag);
 		nv = (ov & ~clr) | set;
 		if(acasl(&b->flag, ov, nv))
 			break;
@@ -114,7 +114,7 @@ gefs_syncblk(Blk *b)
 	tracex("syncblk", b->bp, b->type, -1);
 	printf("syncblk %llx type %d gen %lld\n", b->bp.addr, b->type, b->bp.gen);
 	if(gefs_rawio(b, B_WRITE) != 0)
-		broke("%s: write @%llx", Eio, b->bp.addr);
+		panic("%s: write @%llx", Eio, b->bp.addr);
 	gefs_setflag(b, 0, Bdirty);
 }
 
@@ -143,7 +143,7 @@ gefs_readblk(Blk *b, struct buf *buf, Bptr bp, int flg)
 	b->type = (flg&GBraw) ? Tdat : UNPACK16(b->b->b_data+0);
 	switch(b->type){
 	default:
-		broke("invalid block type %d @%llx", b->type, bp.addr);
+		gefs_broke("invalid block type %d @%llx", b->type, bp.addr);
 		break;
 	case Tdat:
 	case Tsuper:
@@ -183,7 +183,7 @@ gefs_readblk(Blk *b, struct buf *buf, Bptr bp, int flg)
 		ck = gefs_blkhash(b);
 	}
 //	if((flg&GBnochk) == 0 && ck != xh)
-//		broke("%s: %llx %llx != %llx", Ecorrupt, bp.addr, xh, ck);
+//		gefs_broke("%s: %llx %llx != %llx", Ecorrupt, bp.addr, xh, ck);
 	return 0;
 }
 
@@ -219,7 +219,7 @@ gefs_pickarena(uint ty, uint hint, int tries)
 {
 	uint n, r;
 
-	r = aincl(&fs->roundrobin, 1)/2048;
+	r = atomic_add_int_nv(&fs->roundrobin, 1)/2048;
 	if(ty == Tdat)
 		n = hint % (fs->narena - 1) + r + 1;
 	else
@@ -335,13 +335,12 @@ gefs_mklogblk(Arena *a, vlong o)
 	lb = a->logbuf[0];
 	if(lb == a->logtl)
 		lb = a->logbuf[1];
-	bassert(lb, agetl(&lb->ref) == 1);
-	aswapl(&lb->flag, Bstatic);
+	bassert(lb, atomic_load_int(&lb->ref) == 1);
+	atomic_swap_uint(&lb->flag, Bstatic);
 	gefs_initblk(lb, o, -1, Tlog);
 	traceb("logblk" , lb->bp);
 	lb->lasthold0 = lb->lasthold;
-	lb = holdblk(lb);
-	lb->lasthold = getcallerpc(&a);
+	lb = gefs_holdblk(lb);
 	return lb;
 }
 
@@ -367,7 +366,7 @@ gefs_logappend(Arena *a, vlong off, vlong len, int op)
 		assert(off < end);
 	}
 	lb = a->logtl;
-	bassert(lb, agetl(&lb->ref) > 0);
+	bassert(lb, atomic_load_int(&lb->ref) > 0);
 	bassert(lb, lb->type == Tlog);
 	bassert(lb, lb->logsz >= 0);
 
@@ -411,7 +410,7 @@ gefs_logappend(Arena *a, vlong off, vlong len, int op)
 		gefs_syncblk(lb);
 		gefs_finalize(a->logtl);
 		gefs_syncblk(a->logtl);
-		dropblk(a->logtl);
+		gefs_dropblk(a->logtl);
 		a->logtl = lb;
 		a->nlog++;
 	}
@@ -432,10 +431,10 @@ gefs_loadlog(Arena *a, Bptr bp)
 	b = a->logbuf[0];
 	while(1){
 		bassert(b, gefs_checkflag(b, Bstatic, Bpin));
-		holdblk(b);
+		gefs_holdblk(b);
 		b->bp.addr = bp.addr;
 		if(gefs_rawio(b, B_READ) != 0)
-			broke("%s: log @%llx", Eio, bp.addr);
+			gefs_broke("%s: log @%llx", Eio, bp.addr);
 		gefs_readblk(b, nil, bp, 0);
 		dprint("\tload %llx chain %llx\n", bp.addr, b->logp.addr);
 		a->nlog++;
@@ -457,7 +456,7 @@ gefs_loadlog(Arena *a, Bptr bp)
 						gefs_setflag(b, Bdirty, 0);
 						return;
 					}
-					dropblk(b);
+					gefs_dropblk(b);
 					return;
 				}
 				break;
@@ -478,7 +477,7 @@ gefs_loadlog(Arena *a, Bptr bp)
 				break;
 			default:
 				dprint("\tlog@%x: log op %d\n", i, op);
-				broke("%s: log op %d", Ecorrupt, op);
+				gefs_broke("%s: log op %d", Ecorrupt, op);
 				break;
 			}
 		}
@@ -487,7 +486,7 @@ gefs_loadlog(Arena *a, Bptr bp)
 			return;
 		}
 		bp = b->logp;
-		dropblk(b);
+		gefs_dropblk(b);
 	}
 }
 
@@ -509,7 +508,7 @@ gefs_compresslog(Arena *a)
 	Arange *r;
 	char *p;
 
-	flushlog(a);
+	gefs_flushlog(a);
 	/*
 	 * Prepare what we're writing back.
 	 * Arenas must be sized so that we can
@@ -554,7 +553,7 @@ gefs_compresslog(Arena *a)
 			b->logp = (Bptr){blks[i], -1, -1};
 			gefs_finalize(b);
 			gefs_syncblk(b);
-			dropblk(b);
+			gefs_dropblk(b);
 			nlog++;
 			b = gefs_mklogblk(a, blks[i++]);
 		}
@@ -575,7 +574,7 @@ gefs_compresslog(Arena *a)
 	 * old logtl before we free the old blocks, because
 	 * deallocating a block may require another block.
 	 */
-	dropblk(a->logtl);
+	gefs_dropblk(a->logtl);
 	a->loghd = (Bptr){blks[0], -1, -1};
 	a->logtl = b;	/* written back by sync() later */
 	a->nlog = nlog;
@@ -615,7 +614,7 @@ gefs_blkalloc_lk(Arena *a, int seq)
 	if(!fs->usereserve && a->size - a->used <= a->reserve)
 		return -1;
 	if(r == nil)
-		broke(Estuffed);
+		gefs_broke(Estuffed);
 
 	/*
 	 * A bit of sleight of hand here:
@@ -861,7 +860,7 @@ gefs_getblk(Bptr bp, int flg)
 Blk*
 gefs_holdblk(Blk *b)
 {
-	aincl(&b->ref, 1);
+	atomic_add_int_nv(&b->ref, 1);
 	b->lasthold = getcallerpc(&b);
 	return b;
 }
@@ -871,7 +870,7 @@ gefs_dropblk(Blk *b)
 {
 	if(b == nil)
 		return;
-	if(aincl(&b->ref, -1) != 0)
+	if(atomic_add_int_nv(&b->ref, -1) != 0)
 		return;
 	/* preallocated log buffers are never freed */
 	if(gefs_checkflag(b, Bstatic, 0))
@@ -905,11 +904,11 @@ gefs_limbo(int op, Limbo *l)
 
 	l->op = op;
 	while(1){
-		ge = agetl(&fs->epoch) & Emask;
+		ge = atomic_load_int(&fs->epoch) & Emask;
 		p = agetp(&fs->limbo[ge]);
 		l->next = p;
 		if(acasp(&fs->limbo[ge], p, l) == p){
-			aincl(&fs->nlimbo, 1);
+			atomic_add_int_nv(&fs->nlimbo, 1);
 			break;
 		}
 	}
@@ -925,8 +924,8 @@ gefs_freeblk(Tree *t, Blk *b)
 	}
 	tracex("freeb", b->bp, getcallerpc(&t), -1);
 	gefs_setflag(b, Blimbo, 0);
-	holdblk(b);
-	bassert(b, agetl(&b->ref) > 1);
+	gefs_holdblk(b);
+	bassert(b, atomic_load_int(&b->ref) > 1);
 	gefs_limbo(DFblk, (Limbo*)b);
 }
 
@@ -949,7 +948,7 @@ gefs_freebp(Tree *t, Bptr bp)
 void
 gefs_epochstart(void)
 {
-	aincl(&fs->epoch, Ectr);
+	atomic_add_int_nv(&fs->epoch, Ectr);
 	membar_enter();
 }
 
@@ -958,9 +957,9 @@ gefs_epochend(void)
 {
 	ulong e;
 
-	assert((agetl(&fs->epoch) & ~Emask) != 0);
+	assert((atomic_load_int(&fs->epoch) & ~Emask) != 0);
 	membar_exit();
-	e = aincl(&fs->epoch, -Ectr);
+	e = atomic_add_int_nv(&fs->epoch, -Ectr);
 	if((e & ~0x3) == 0)
 		wakeup(&fs->epoch);
 }
@@ -980,8 +979,8 @@ gefs_epochclean(void)
 	if(rw_enter(&fs->epochlk, RW_WRITE|RW_NOSLEEP) != 0)
 		return 0;
 	delay = 0;
-	c = agetl(&fs->nlimbo);
-	e = agetl(&fs->epoch);
+	c = atomic_load_int(&fs->nlimbo);
+	e = atomic_load_int(&fs->epoch);
 	ge = e & Emask;
 Again:
 	if((e & ~Emask) != 0){
@@ -1002,7 +1001,7 @@ Again:
 	 * swapped list is still stale enough to free, and the next
 	 * clean will advance the generation.
 	 */
-	p = aswapp(&fs->limbo[(ge+1)&Emask], nil);
+	p = atomic_swap_ptr(&fs->limbo[(ge+1)&Emask], nil);
 	acasl(&fs->epoch, e, (ge+1)&Emask);
 	rw_exit(&fs->epochlk);
 
@@ -1020,7 +1019,7 @@ Again:
 			break;
 		case DFbp:
 			f = (Bfree*)p;
-			a = getarena(f->bp.addr);
+			a = gefs_getarena(f->bp.addr);
 			rw_enter(&a->lk, RW_WRITE);
 			gefs_blkdealloc_lk(a, f->bp.addr);
 			rw_exit(&a->lk);
@@ -1029,9 +1028,9 @@ Again:
 		case DFblk:
 			b = (Blk*)p;
 			ba = b->bp.addr;
-			a = getarena(ba);
+			a = gefs_getarena(ba);
 			gefs_setflag(b, Bfreed, Bdirty|Blimbo);
-			dropblk(b);
+			gefs_dropblk(b);
 			rw_enter(&a->lk, RW_WRITE);
 			gefs_blkdealloc_lk(a, ba);
 			rw_exit(&a->lk);
@@ -1044,7 +1043,7 @@ Again:
 		default:
 			panic("limbo list");
 		}
-		aincl(&fs->nlimbo, -1);
+		atomic_add_int_nv(&fs->nlimbo, -1);
 	}
 	return 1;
 }
@@ -1120,7 +1119,7 @@ gefs_qput(Syncq *q, Qent qe)
 	else
 		abort();
 	if(qe.b != nil)
-		bassert(qe.b, agetl(&qe.b->ref) > 0);
+		bassert(qe.b, atomic_load_int(&qe.b->ref) > 0);
 	qlock(&q->lk);
 	qe.qgen = agetv(&fs->qgen);
 	while(q->nheap == q->heapsz)
@@ -1190,7 +1189,7 @@ gefs_runsync(int id, void *p)
 
 	q = p;
 	if(waserror()){
-		aincl(&fs->rdonly, 1);
+		atomic_add_int_nv(&fs->rdonly, 1);
 		fprint(2, "error syncing: %s\n", errmsg());
 		return;
 	}

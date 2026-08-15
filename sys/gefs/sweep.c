@@ -34,11 +34,11 @@ gefs_syncfs(void)
 	Tree *r;
 	int i;
 
-	qlock(&fs->synclk);
+	rw_enter(&fs->synclk, RW_WRITE);
 //	if(waserror()){
 //		fprint(2, "failed to sync: %s\n", errmsg());
-//		aincl(&fs->rdonly, 1);
-//		qunlock(&fs->synclk);
+//		atomic_add_int_nv(&fs->rdonly, 1);
+//		rw_exit(&fs->synclk);
 //		nexterror();
 //	}
 
@@ -56,13 +56,13 @@ gefs_syncfs(void)
 	 *  can take a consistent snapshot.
          */
 	dl = emalloc(sizeof(Dlist), 1);
-	qlock(&fs->mutlk);
+	rw_enter(&fs->mutlk, RW_WRITE);
 //	epochstart(id);
 //	if(waserror()){
 //		free(dl);
 //		epochend(id);
-//		aincl(&fs->rdonly, 1);
-//		qunlock(&fs->mutlk);
+//		atomic_add_int_nv(&fs->rdonly, 1);
+//		rw_exit(&fs->mutlk);
 //		nexterror();
 //	}
 	tracem("packb");
@@ -70,7 +70,7 @@ gefs_syncfs(void)
 	for(mnt = agetp(&fs->mounts); mnt != nil; mnt = mnt->next){
 		r = agetp(&mnt->root);
 		r = gefs_updatesnap(r, mnt->name, mnt->flag);
-		aswapp(&mnt->root, r);
+		atomic_swap_ptr(&mnt->root, r);
 	}
 
 	/*
@@ -89,15 +89,15 @@ gefs_syncfs(void)
 	h1 = malloc(fs->narena * sizeof(Blk*), M_TEMP, M_WAITOK);
 	for(i = 0; i < fs->narena; i++){
 		a = &fs->arenas[i];
-		qlock(&a->lk);
+		rw_enter(&a->lk, RW_WRITE);
 		/*
 		 * because the log uses preallocated
 		 * blocks, we need to write the log
 		 * block out synchronously, or it may
 		 * get reused.
 		 */
-		logbarrier(a, agetv(&fs->qgen));
-		flushlog(a);
+		gefs_logbarrier(a, agetv(&fs->qgen));
+		gefs_flushlog(a);
 
 		h0[i] = gefs_getblk(a->h0, 0);
 		h1[i] = gefs_getblk(a->h1, 0);
@@ -106,7 +106,7 @@ gefs_syncfs(void)
 		gefs_finalize(h0[i]);
 		gefs_finalize(h1[i]);
 		fs->arenabp[i] = h0[i]->bp;
-		qunlock(&a->lk);
+		rw_exit(&a->lk);
 	}
 	assert(fs->snapdl.hd.addr == -1);
 	traceb("packsb.rb", fs->snap.bp);
@@ -118,7 +118,7 @@ gefs_syncfs(void)
 	gefs_finalize(sb1);
 	fs->snap.dirty = 0;
 //	epochend(id);
-	qunlock(&fs->mutlk);
+	rw_exit(&fs->mutlk);
 //	poperror();
 
 	/*
@@ -171,7 +171,7 @@ gefs_syncfs(void)
 	tracem("snapdl");
 //	wrwait();
 	gefs_limbo(DFdlist, &dl->limbo);
-	qunlock(&fs->synclk);
+	rw_exit(&fs->synclk);
 	tracem("synced");
 //	poperror();
 	return 0;
@@ -211,9 +211,9 @@ gefs_snapfs(Amsg *a)
 		t = agetp(&mnt->root);
 		if(mnt->flag & Lmut){
 			t = gefs_updatesnap(t, mnt->name, mnt->flag);
-			aswapp(&mnt->root, t);
+			atomic_swap_ptr(&mnt->root, t);
 		}
-		aincl(&t->memref, 1);
+		atomic_add_int_nv(&t->memref, 1);
 		break;
 	}
 	if(t == nil && (t = gefs_opensnap(a->old, nil)) == nil)
@@ -334,7 +334,7 @@ setconf(int op, char *snap, char *key, char *val)
 	m.nk = strlen(key)+1;
 	m.v = val;
 	m.nv = strlen(val);
-	qlock(&fs->mutlk);
+	rw_enter(&fs->mutlk, RW_WRITE);
 	if(!waserror()){
 		if(op == Oinsert || btlookup(t, &m, &x, xbuf, sizeof(xbuf)))
 			btupsert(t, &m, 1);
@@ -343,7 +343,7 @@ setconf(int op, char *snap, char *key, char *val)
 		poperror();
 	}else
 		fprint(2, "error setting config: %s\n", errmsg());
-	qunlock(&fs->mutlk);
+	rw_exit(&fs->mutlk);
 	sync();
 	if(mnt != nil)
 		clunkmount(mnt);
@@ -381,8 +381,8 @@ gefs_sweep(void *p)
 			setconf(Odelete, am->snap, am->key, "");
 			break;
 		case AOhalt:
-			if(!agetl(&fs->rdonly)){
-				aincl(&fs->rdonly, 1);
+			if(!atomic_load_int(&fs->rdonly)){
+				atomic_add_int_nv(&fs->rdonly, 1);
 				/* cycle through all epochs to clear them.  */
 				for(i = 0; i < 3; i++)
 					while(!gefs_epochclean())
@@ -404,10 +404,10 @@ gefs_sweep(void *p)
 			tracem("syncreq");
 //			if(waserror()){
 //				fprint(2, "sync error: %s\n", errmsg());
-//				aincl(&fs->rdonly, 1);
+//				atomic_add_int_nv(&fs->rdonly, 1);
 //				nexterror();
 //			}
-			if(!fs->snap.dirty || agetl(&fs->rdonly))
+			if(!fs->snap.dirty || atomic_load_int(&fs->rdonly))
 				goto Syncout;
 			for(i = 0; i < fs->narena; i++){
 				a = &fs->arenas[i];
@@ -424,11 +424,11 @@ gefs_sweep(void *p)
 //					epochstart(id);
 //					if(waserror()){
 //						epochend(id);
-//						qunlock(a);
+//						rw_exit(a);
 //						nexterror();
 //					}
-					compresslog(a);
-//					epochend(id);
+					gefs_compresslog(a);
+//					gefs_epochend(id);
 //					poperror();
 				}
 				rw_exit(&a->lk);
@@ -439,16 +439,16 @@ gefs_sweep(void *p)
 
 			for(i = 0; i < fs->narena; i++){
 				for(bp = oldhd[i]; bp.addr != -1; bp = nb){
-					qlock(&fs->mutlk);
+					rw_enter(&fs->mutlk, RW_WRITE);
 //					if(waserror()){
-//						qunlock(&fs->mutlk);
+//						rw_exit(&fs->mutlk);
 //						nexterror();
 //					}
 					b = gefs_getblk(bp, 0);
 					nb = b->logp;
 					gefs_freeblk(nil, b);
 					gefs_dropblk(b);
-					qunlock(&fs->mutlk);
+					rw_exit(&fs->mutlk);
 //					poperror();
 					gefs_epochclean();
 				}
@@ -459,17 +459,17 @@ Syncout:
 
 		case AOsnap:
 			tracem("snapreq");
-			if(agetl(&fs->rdonly)){
+			if(atomic_load_int(&fs->rdonly)){
 				printf("snap on read only fs");
 				goto Next;
 			}
-			qlock(&fs->mutlk);
+			rw_enter(&fs->mutlk, RW_WRITE);
 //			if(waserror()){
-//				qunlock(&fs->mutlk);
+//				rw_exit(&fs->mutlk);
 //				nexterror();
 //			}
 			t = gefs_snapfs(am);
-			qunlock(&fs->mutlk);
+			rw_exit(&fs->mutlk);
 //			poperror();
 
 			while(t != nil){
@@ -481,9 +481,9 @@ Syncout:
 				t = n;
 				ok = 0;
 				if(n->nref == 0 && n->nlbl == 0){
-					qlock(&fs->mutlk);
+					rw_enter(&fs->mutlk, RW_WRITE);
 					ok = gefs_delsnap(n, n->succ, nil);
-					qunlock(&fs->mutlk);
+					rw_exit(&fs->mutlk);
 				}
 				if(!ok){
 					gefs_closesnap(n);
@@ -493,7 +493,7 @@ Syncout:
 			break;
 
 		case AOrclose:
-			if(agetl(&fs->rdonly)){
+			if(atomic_load_int(&fs->rdonly)){
 				printf("rclose on read only fs");
 				goto Next;
 			}
@@ -511,9 +511,9 @@ Syncout:
 				mb[nm].p.v.nv = 0;
 				nm++;
 			}
-			qlock(&fs->mutlk);
+			rw_enter(&fs->mutlk, RW_WRITE);
 //			if(waserror()){
-//				qunlock(&fs->mutlk);
+//				rw_exit(&fs->mutlk);
 //				fprint(2, "%s", errmsg());
 //				goto Next;
 //			}
@@ -522,14 +522,14 @@ Syncout:
 //			poperror();
 			/* fallthrough */
 		case AOclear:
-			if(agetl(&fs->rdonly)){
+			if(atomic_load_int(&fs->rdonly)){
 				printf("clear on read only fs\n");
 				goto Next;
 			}
 			tracem("bgclear");
 //			if(waserror()){
 //				fprint(2, "clear file %llx: %s\n", am->qpath, errmsg());
-//				aincl(&fs->rdonly, 1);
+//				atomic_add_int_nv(&fs->rdonly, 1);
 //				break;
 //			}
 			fs->snap.dirty = 1;
@@ -546,7 +546,7 @@ Syncout:
 				if(++nm >= nelem(mb) || off + Blksz >= am->end){
 					rw_enter(&fs->mutlk, RW_WRITE);
 //					if(waserror()){
-//						qunlock(&fs->mutlk);
+//						rw_exit(&fs->mutlk);
 //						nexterror();
 //					}
 					gefs_upsert(am->mnt, mb, nm);
@@ -557,10 +557,10 @@ Syncout:
 				}
 			}
 			if(am->dent != nil){
-				qlock(&fs->mutlk);
+				rw_enter(&fs->mutlk, RW_WRITE);
 				am->dent->trunc--;
 				wakeup(&am->dent->truncrz);
-				qunlock(&fs->mutlk);
+				rw_exit(&fs->mutlk);
 			}
 //			poperror();
 			break;

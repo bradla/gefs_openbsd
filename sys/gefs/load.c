@@ -282,7 +282,7 @@ gefs_mount(struct mount *mp, const char *path, void *data,
 	}
 	for(i = 0; i < fs->narena; i++){
 		a = &fs->arenas[i];
-		if(loadarena(a, fs->arenabp[i]) != 0){
+		if(gefs_loadarena(a, fs->arenabp[i]) != 0){
 			e = EIO;
 			goto error2;
 		}
