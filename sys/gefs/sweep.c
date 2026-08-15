@@ -306,7 +306,7 @@ gefs_sweeptree(Tree *t)
 }
 
 void
-setconf(int op, char *snap, char *key, char *val)
+gefs_setconf(int op, char *snap, char *key, char *val)
 {
 #ifdef NOTYET
 	char kbuf[128], xbuf[Kvmax];
@@ -375,10 +375,10 @@ gefs_sweep(void *p)
 //		}
 		switch(am->op){
 		case AOsetcfg:
-			setconf(Oinsert, am->snap, am->key, am->val);
+			gefs_setconf(Oinsert, am->snap, am->key, am->val);
 			break;
 		case AOclrcfg:
-			setconf(Odelete, am->snap, am->key, "");
+			gefs_setconf(Odelete, am->snap, am->key, "");
 			break;
 		case AOhalt:
 			if(!atomic_load_int(&fs->rdonly)){

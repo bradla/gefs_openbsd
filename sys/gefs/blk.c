@@ -182,8 +182,10 @@ gefs_readblk(Blk *b, struct buf *buf, Bptr bp, int flg)
 		xh = bp.hash;
 		ck = gefs_blkhash(b);
 	}
-//	if((flg&GBnochk) == 0 && ck != xh)
-//		gefs_broke("%s: %llx %llx != %llx", Ecorrupt, bp.addr, xh, ck);
+	if((flg&GBnochk) == 0 && ck != xh){
+		printf("invalid block hash: %llx %llx != %llx", bp.addr, xh, ck);
+		return EIO;
+	}
 	return 0;
 }
 
@@ -1076,156 +1078,5 @@ gefs_enqueue(Blk *b)
 	qe.bp = b->bp;
 	qe.b = b;
 	gefs_qput(a->sync, qe);
-#endif
-}
-
-void
-gefs_qinit(Syncq *q)
-{
-#ifdef NOTYET
-	q->fullrz.l = &q->lk;
-	q->emptyrz.l = &q->lk;
-	q->nheap = 0;
-	q->heapsz = fs->cmax;
-	q->heap = emalloc(q->heapsz*sizeof(Qent), 1);
-#endif
-}
-
-int
-gefs_qcmp(Qent *a, Qent *b)
-{
-#ifdef NOTYET
-	if(a->qgen != b->qgen)
-		return (a->qgen < b->qgen) ? -1 : 1;
-	if(a->op != b->op)
-		return (a->op < b->op) ? -1 : 1;
-	if(a->bp.addr != b->bp.addr)
-		return (a->bp.addr < b->bp.addr) ? -1 : 1;
-	return 0;
-#endif
-	return 0;
-}
-
-void
-gefs_qput(Syncq *q, Qent qe)
-{
-#ifdef NOTYET
-	int i;
-
-	if(qe.op == Qfree || qe.op == Qwrite)
-		assert((qe.bp.addr & (Blksz-1)) == 0);
-	else if(qe.op == Qfence)
-		assert(fs->syncing > 0);
-	else
-		abort();
-	if(qe.b != nil)
-		bassert(qe.b, atomic_load_int(&qe.b->ref) > 0);
-	qlock(&q->lk);
-	qe.qgen = agetv(&fs->qgen);
-	while(q->nheap == q->heapsz)
-		rsleep(&q->fullrz);
-	for(i = q->nheap; i > 0; i = (i-1)/2){
-		if(qcmp(&qe, &q->heap[(i-1)/2]) == 1)
-			break;
-		q->heap[i] = q->heap[(i-1)/2];
-	}
-	q->heap[i] = qe;
-	q->nheap++;
-	rwakeup(&q->emptyrz);
-	qunlock(&q->lk);
-#endif
-}
-
-Qent
-gefs_qpop(Syncq *q)
-{
-#ifdef NOTYET
-	int i, l, r, m;
-	Qent e, t;
-
-	qlock(&q->lk);
-	while(q->nheap == 0)
-		rsleep(&q->emptyrz);
-	e = q->heap[0];
-	if(--q->nheap == 0)
-		goto Out;
-
-	i = 0;
-	q->heap[0] = q->heap[q->nheap];
-	while(1){
-		m = i;
-		l = 2*i+1;
-		r = 2*i+2;
-		if(l < q->nheap && qcmp(&q->heap[m], &q->heap[l]) == 1)
-			m = l;
-		if(r < q->nheap && qcmp(&q->heap[m], &q->heap[r]) == 1)
-			m = r;
-		if(m == i)
-			break;
-		t = q->heap[m];
-		q->heap[m] = q->heap[i];
-		q->heap[i] = t;
-		i = m;
-	}
-Out:
-	rwakeup(&q->fullrz);
-	qunlock(&q->lk);
-	if(e.b != nil){
-		setflag(e.b, 0, Bqueued);
-		e.b->queued = 0;
-	}
-	return e;
-#endif
-	return (Qent){};
-}
-
-void
-gefs_runsync(int id, void *p)
-{
-#ifdef NOTYET
-	Arena *a;
-	Syncq *q;
-	Qent qe;
-
-	q = p;
-	if(waserror()){
-		atomic_add_int_nv(&fs->rdonly, 1);
-		fprint(2, "error syncing: %s\n", errmsg());
-		return;
-	}
-	while(1){
-		qe = qpop(q);
-		switch(qe.op){
-		case Qfree:
-			tracex("qfreeb", qe.bp, qe.qgen, -1);
-			/*
-			 * we shouldn't have a block in a free op,
-			 * the frees go into the queue just to ensure
-			 * write/reuse ordering.
-			 */
-			assert(qe.b == nil);
-			a = getarena(qe.bp.addr);
-			qlock(a);
-			blkdealloc_lk(a, qe.bp.addr);
-			qunlock(a);
-			break;
-		case Qfence:
-			tracev("qfence", qe.qgen);
-			qlock(&fs->synclk);
-			if(--fs->syncing == 0)
-				rwakeupall(&fs->syncrz);
-			qunlock(&fs->synclk);
-			break;
-		case Qwrite:
-			tracex("qsyncb", qe.bp, qe.qgen, -1);
-			if(checkflag(qe.b, Bfreed, Bstatic) == 0)
-				gefs_syncblk(qe.b);
-			dropblk(qe.b);
-			break;
-		default:
-			abort();
-		}
-		assert(estacksz() == 1);
-	}
 #endif
 }
