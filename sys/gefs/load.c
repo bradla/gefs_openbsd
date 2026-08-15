@@ -358,12 +358,13 @@ gefs_unmount(struct mount *mp, int mntflags, struct proc *p)
 	am = malloc(sizeof(Amsg), M_TEMP, M_WAITOK|M_ZERO);
 	am->op = AOhalt;
 	rw_enter(&fs->quitlk, RW_WRITE);
-	fs->quitrz = 0;
+	fs->quitrz = -1;
 	gefs_chsend(fs->admchan, am);
-	while(fs->quitrz == 0)
+	while(fs->quitrz == -1)
 		rwsleep(&fs->quitrz, &fs->quitlk, IPL_NONE, "gefsquit", 0);
 	rw_exit(&fs->quitlk);
-
+	if ((e = fs->quitrz) != 0)
+		return e;
 	if ((e = vflush(mp, NULL, flags)) != 0)
 		return e;
 

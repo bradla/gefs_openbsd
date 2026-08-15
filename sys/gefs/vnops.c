@@ -1479,6 +1479,22 @@ Out:
 }
 
 int
+gefs_fsync(void *v)
+{
+	Amsg *am;
+
+	am = malloc(sizeof(Amsg), M_TEMP, M_WAITOK|M_ZERO);
+	am->op = AOsync;
+	rw_enter(&fs->quitlk, RW_WRITE);
+	fs->quitrz = -1;
+	gefs_chsend(fs->admchan, am);
+	while(fs->quitrz == -1)
+		rwsleep(&fs->quitrz, &fs->quitlk, IPL_NONE, "gefsquit", 0);
+	rw_exit(&fs->quitlk);
+	return fs->quitrz;
+}
+
+int
 gefs_inactive(void *v)
 {
 	struct vop_inactive_args *ap = v;
@@ -1515,7 +1531,7 @@ const struct vops gefs_vops = {
 	.vop_ioctl	= (void *)eopnotsupp,
 	.vop_kqfilter	= (void *)eopnotsupp,
 	.vop_revoke	= vop_generic_revoke,
-	.vop_fsync	= nullop,
+	.vop_fsync	= gefs_fsync,
 	.vop_remove	= gefs_remove,
 	.vop_link	= (void *)eopnotsupp,
 	.vop_rename	= gefs_rename,

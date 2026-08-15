@@ -454,6 +454,11 @@ gefs_sweep(void *p)
 				}
 			}
 Syncout:
+			rw_enter(&fs->quitlk, RW_WRITE);
+			fs->quitrz = 0;
+			wakeup(&fs->quitrz);
+			rw_exit(&fs->quitlk);
+
 //			poperror();
 			break;
 
@@ -583,5 +588,74 @@ Next:
 //		}
 //		assert(estacksz() == 0);
 		gefs_freeamsg(am);
+	}
+}
+
+void
+gefs_snapmsg(char *old, char *new)
+{
+	Amsg *am;
+
+	am = malloc(sizeof(Amsg), M_TEMP, M_WAITOK|M_ZERO);
+	am->op = AOsnap;
+	strlcpy(am->old, old, sizeof(am->old));
+	if(new == nil)
+		am->delete = 1;
+	else
+		strlcpy(am->new, new, sizeof(am->new));
+	gefs_chsend(fs->admchan, am);
+}
+
+static void
+gefs_timedsnap(char *name, Cron *c, struct timespec *now)
+{
+	char *p, *e;
+
+	if(c->div == 0 || c->cnt == 0)
+		return;
+	if(now->tv_sec/c->div == c->last/c->div)
+		return;
+
+	if(c->cnt > 0 && c->lbl[c->i][0] != 0)
+		gefs_snapmsg(c->lbl[c->i], nil);
+	p = c->lbl[c->i];
+	e = p + sizeof(c->lbl[c->i]);
+	c->i = (c->cnt > 0) ? (c->i+1) % c->cnt : 0;
+	snprintf(c->lbl[c->i], sizeof( c->lbl[c->i]),
+		"%s@%s.%lld",
+		name, c->tag,
+		now->tv_sec);
+	gefs_snapmsg(name, p);
+	c->last = now->tv_sec;
+}
+
+void
+gefs_runtasks(void *p)
+{
+	struct timespec now;
+	Mount *mnt;
+	Amsg *am;
+	int i;
+
+	while(1){
+		tsleep_nsec(&now, IPL_NONE, "gefs-tasks", SEC_TO_NSEC(5));
+		if(atomic_load_int(&fs->rdonly))
+			continue;
+//		if(waserror()){
+//			fprint(2, "task error: %s\n", errmsg());
+//			continue;
+//		}
+		nanotime(&now);
+		am = malloc(sizeof(Amsg), M_TEMP, M_WAITOK|M_ZERO);
+		am->op = AOsync;
+		gefs_chsend(fs->admchan, am);
+
+		for(mnt = agetp(&fs->mounts); mnt != nil; mnt = mnt->next){
+			if(!(mnt->flag & Lmut))
+				continue;
+			for(i = 0; i < nelem(mnt->cron); i++)
+				gefs_timedsnap(mnt->name, &mnt->cron[i], &now);
+		}
+//		poperror();
 	}
 }
