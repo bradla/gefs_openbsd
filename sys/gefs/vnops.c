@@ -729,6 +729,7 @@ gefs_remove1(struct vnode *dvp, struct vnode *vp)
 		mb[nm].op = Oclobber;
 		mb[nm].p.k.k = buf;
 		mb[nm].p.k.nk = Upksz;
+		mb[nm].p.v.v = nil;
 		mb[nm].p.v.nv = 0;
 		nm++;
 	}else{
@@ -1489,12 +1490,12 @@ gefs_fsync(void *v)
 	am = malloc(sizeof(Amsg), M_TEMP, M_WAITOK|M_ZERO);
 	am->op = AOsync;
 	rw_enter(&fs->quitlk, RW_WRITE);
-	fs->quitrz = -1;
+	fs->syncrz = -1;
 	gefs_chsend(fs->admchan, am);
-	while(fs->quitrz == -1)
-		rwsleep(&fs->quitrz, &fs->quitlk, IPL_NONE, "gefsquit", 0);
+	while(fs->syncrz == -1)
+		rwsleep(&fs->syncrz, &fs->quitlk, IPL_NONE, "gefsquit", 0);
 	rw_exit(&fs->quitlk);
-	return fs->quitrz;
+	return fs->syncrz;
 }
 
 int

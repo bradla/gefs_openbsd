@@ -454,10 +454,10 @@ gefs_sweep(void *p)
 				}
 			}
 Syncout:
-			rw_enter(&fs->quitlk, RW_WRITE);
-			fs->quitrz = 0;
-			wakeup(&fs->quitrz);
-			rw_exit(&fs->quitlk);
+			rw_enter(&fs->synclk, RW_WRITE);
+			fs->syncrz = 0;
+			wakeup(&fs->syncrz);
+			rw_exit(&fs->synclk);
 
 //			poperror();
 			break;
