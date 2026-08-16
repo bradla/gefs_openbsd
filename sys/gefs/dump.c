@@ -82,7 +82,7 @@ dumpval(Kvp *kv, int op, int flg)
 		printf(",%d)", UNPACK16(kv->v.v+Ptrsz));
 		return;
 	}
-	if(op == Odelete || op == Oclearb){
+	if(op == Odelete || op == Oclearb || op == Oclobber){
 		printf("delete");
 		return;
 	}
