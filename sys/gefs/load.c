@@ -254,7 +254,7 @@ gefs_mount(struct mount *mp, const char *path, void *data,
 	fs->snapmnt = dump;
 	fs->narena = 1;
 	sb0 = gefs_getblk(fs->sb0, GBnochk);
-	sb1 = gefs_getblk(fs->sb0, GBnochk);
+	sb1 = gefs_getblk(fs->sb1, GBnochk);
 	if(sb0 == NULL || sb1 == NULL){
 		e = EINVAL;
 		goto error2;

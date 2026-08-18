@@ -105,13 +105,15 @@ gefs_syncfs(void)
 		packarena(h1[i]->data, Blksz, a);
 		gefs_finalize(h0[i]);
 		gefs_finalize(h1[i]);
+		a->h0 = h0[i]->bp;
+		a->h1 = h1[i]->bp;
 		fs->arenabp[i] = h0[i]->bp;
 		rw_exit(&a->lk);
 	}
 	assert(fs->snapdl.hd.addr == -1);
 	traceb("packsb.rb", fs->snap.bp);
-	sb0 = gefs_getblk(fs->sb0, 0);
-	sb1 = gefs_getblk(fs->sb1, 0);
+	sb0 = gefs_getblk(fs->sb0, GBnochk);
+	sb1 = gefs_getblk(fs->sb1, GBnochk);
 	packsb(sb0->data, Blksz, fs);
 	packsb(sb1->data, Blksz, fs);
 	gefs_finalize(sb0);

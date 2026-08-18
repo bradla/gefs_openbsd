@@ -19,7 +19,7 @@
 const char zeroblock[Blksz];
 
 const struct vops gefs_vops;
-
+int gefs_read1(struct vnode *vp, struct uio *uio);
 
 int
 gefs_upsert(Mount *mnt, Msg *m, int nm)
@@ -370,6 +370,8 @@ gefs_lookup(void *v)
 	(*vpp)->v_data = dent;
 	if(dent->d.qid.type & GEFS_QTDIR)
 		(*vpp)->v_type = VDIR;
+	else if(dent->d.qid.type & GEFS_QTLINK)
+		(*vpp)->v_type = VLNK;
 	else
 		(*vpp)->v_type = VREG;
 	if(!(cnp->cn_flags&LOCKPARENT)||!(cnp->cn_flags&ISLASTCN))
@@ -519,7 +521,7 @@ gefs_touch(Dent *de, Msg *msg)
 
 int
 gefs_create1(struct vnode *dvp, struct vnode **vpp,
-    struct componentname *cnp, struct vattr *vap, int isdir)
+    struct componentname *cnp, struct vattr *vap, int qtype, vlong len)
 {
 	char *p, buf[Kvmax], upkbuf[Keymax], upvbuf[Maxent], name[Keymax];
 	struct timespec now;
@@ -531,10 +533,9 @@ gefs_create1(struct vnode *dvp, struct vnode **vpp,
 	Xdir d;
 
 	perm = vap->va_mode & 0777;
-	if(vap->va_type == VDIR || isdir)
+	if(vap->va_type == VDIR || (qtype & GEFS_QTDIR))
 		perm |= GEFS_DMDIR;
 
-	rw_enter(&fs->mutlk, RW_WRITE);
 	pde = dvp->v_data;
 	mnt = dvp->v_mount->mnt_data;
 //	rw_enter(&f->lk, RW_WRITE);
@@ -566,6 +567,8 @@ gefs_create1(struct vnode *dvp, struct vnode **vpp,
 		d.qid.type |= GEFS_QTEXCL;
 	if(perm & GEFS_DMTMP)
 		d.qid.type |= GEFS_QTTMP;
+	if(qtype & GEFS_QTLINK)
+		d.qid.type |= GEFS_QTLINK;
 	nanotime(&now);
 	d.qid.path = fs->nextqid++;
 	d.qid.vers = 0;
@@ -574,7 +577,7 @@ gefs_create1(struct vnode *dvp, struct vnode **vpp,
 	d.name = name;
 	d.atime = SEC_TO_NSEC(now.tv_sec) + now.tv_nsec;
 	d.mtime = d.atime;
-	d.length = 0;
+	d.length = len;
 	d.uid = cnp->cn_cred->cr_uid;
 	d.gid = dgid;
 	d.muid = d.uid;
@@ -615,20 +618,60 @@ gefs_create1(struct vnode *dvp, struct vnode **vpp,
 	(*vpp)->v_data = de;
 	if(de->d.qid.type & GEFS_QTDIR)
 		(*vpp)->v_type = VDIR;
+	else if(de->d.qid.type & GEFS_QTLINK)
+		(*vpp)->v_type = VLNK;
 	else
 		(*vpp)->v_type = VREG;
 //	rw_exit(&f->lk);
-	rw_exit(&fs->mutlk);
-	gefs_epochclean();
 	return 0;
 
 error:
 	rw_exit(&pde->lk);
 ecreate:
 //	rw_exit(&f->lk);
-	rw_exit(&fs->mutlk);
 	gefs_epochclean();
 	return e;
+}
+
+int
+gefs_writestr(struct vnode *vp, char *str, size_t len)
+{
+	char kbuf[Offksz], vbuf[Ptrsz];
+	Blk *b;
+	Tree *r;
+	Msg m;
+	Dent *dent;
+	Mount *mnt;
+
+	mnt = vp->v_mount->mnt_data;
+	dent = vp->v_data;
+	if(len+1 >= Blksz)
+		return EINVAL;
+	r = agetp(&mnt->root);
+	b = gefs_newdblk(r, dent->d.qid.path, 0);
+//	if(waserror()){
+//		freeblk(r, b);
+//		dropblk(b);
+//		nexterror();
+//	}
+	m.op = Oinsert;
+	m.p.k.k = kbuf;
+	m.p.k.nk = Offksz;
+	m.p.v.v = vbuf;
+	m.p.v.nv = Ptrsz;
+	m.p.k.k[0] = Kdat;
+	PACK64(m.p.k.k+1, dent->d.qid.path);
+	PACK64(m.p.k.k+9, 0ULL);
+	memset(b->b->b_data, 0, Blksz);
+	memcpy(b->b->b_data, str, len+1);
+	gefs_enqueue(b);
+//	poperror();
+
+	packbp(m.p.v.v, m.p.v.nv, &b->bp);
+	gefs_dropblk(b);
+	if(gefs_upsert(mnt, &m, 1) != 0)
+		return EIO;
+	return 0;
 }
 
 int
@@ -639,8 +682,13 @@ gefs_create(void *v)
 	struct vnode **vpp = ap->a_vpp;
 	struct componentname *cnp = ap->a_cnp;
 	struct vattr *vap = ap->a_vap;
+	int err;
 
-	return gefs_create1(dvp, vpp, cnp, vap, 0);
+	rw_enter(&fs->mutlk, RW_WRITE);
+	err = gefs_create1(dvp, vpp, cnp, vap, GEFS_QTFILE, 0);
+	rw_exit(&fs->mutlk);
+	gefs_epochclean();
+	return err;
 }
 
 int
@@ -651,8 +699,43 @@ gefs_mkdir(void *v)
 	struct vnode **vpp = ap->a_vpp;
 	struct componentname *cnp = ap->a_cnp;
 	struct vattr *vap = ap->a_vap;
+	int err;
 
-	return gefs_create1(dvp, vpp, cnp, vap, 1);
+	rw_enter(&fs->mutlk, RW_WRITE);
+	err = gefs_create1(dvp, vpp, cnp, vap, GEFS_QTDIR, 0);
+	rw_exit(&fs->mutlk);
+	gefs_epochclean();
+	return err;
+}
+
+int
+gefs_symlink(void *v)
+{
+	struct vop_symlink_args *ap = v;
+	struct vnode *dvp = ap->a_dvp;
+	struct vnode **vpp = ap->a_vpp;
+	struct componentname *cnp = ap->a_cnp;
+	struct vattr *vap = ap->a_vap;
+	size_t len;
+	int err;
+
+	len = strlen(ap->a_target);
+	rw_enter(&fs->mutlk, RW_WRITE);
+	if((err = gefs_create1(dvp, vpp, cnp, vap, GEFS_QTLINK, len)) == 0)
+		err = gefs_writestr(*vpp, ap->a_target, len);
+	rw_exit(&fs->mutlk);
+	gefs_epochclean();
+	return err;
+}
+
+int
+gefs_readlink(void *v)
+{
+	struct vop_readlink_args *ap = v;
+	struct vnode *vp = ap->a_vp;
+	struct uio *uio = ap->a_uio;
+
+	return gefs_read1(vp, uio);
 }
 
 int
@@ -1350,24 +1433,19 @@ gefs_readb(Tree *t, Dent *d, vlong o, vlong *fop)
 	return gefs_getblk(bp, GBraw);
 }
 
-
 int
-gefs_read(void *v)
+gefs_read1(struct vnode *vp, struct uio *uio)
 {
-	struct vop_read_args *ap = v;
-	struct vnode *vp = ap->a_vp;
-	struct uio *uio = ap->a_uio;
-//	Fid *f = vp->v_data;
 	vlong n, c, o, fo;
 	Mount *mnt;
 	Dent *e;
 	Tree *t;
 	Blk *b;
-	int error = 0;
+	int err;
 
-	printf("gefs read\n");
 	gefs_epochstart();
 	e = vp->v_data;
+	err = 0;
 	mnt = vp->v_mount->mnt_data;
 	rw_enter(&e->lk, RW_READ);
 	if(uio->uio_offset >= e->d.length){
@@ -1386,19 +1464,30 @@ gefs_read(void *v)
 		if(n > c)
 			n = c;
 		if(b == nil)
-			error = uiomove((char *)zeroblock + fo, n, uio);
+			err = uiomove((char *)zeroblock + fo, n, uio);
 		else{
-			error = uiomove(b->data + fo, n, uio);
+			err = uiomove(b->data + fo, n, uio);
 			gefs_dropblk(b);
 		}
-		if(error)
+		if(err)
 			break;
 		o += n;
 		c -= n;
 	}
 	rw_exit(&e->lk);
 	gefs_epochend();
-	return error;
+	return err;
+}
+
+
+int
+gefs_read(void *v)
+{
+	struct vop_read_args *ap = v;
+	struct vnode *vp = ap->a_vp;
+	struct uio *uio = ap->a_uio;
+
+	return gefs_read1(vp, uio);
 }
 
 int
@@ -1541,9 +1630,9 @@ const struct vops gefs_vops = {
 	.vop_rename	= gefs_rename,
 	.vop_mkdir	= gefs_mkdir,
 	.vop_rmdir	= gefs_rmdir,
-	.vop_symlink	= (void *)eopnotsupp,
+	.vop_symlink	= gefs_symlink,
 	.vop_readdir	= gefs_readdir,
-	.vop_readlink	= (void *)eopnotsupp,
+	.vop_readlink	= gefs_readlink,
 	.vop_abortop	= vop_generic_abortop,
 	.vop_inactive	= gefs_inactive,
 	.vop_reclaim	= gefs_reclaim,

@@ -148,11 +148,16 @@ kv2dir(Kvp *kv, Xdir *d)
 void
 dir2statbuf(Xdir *d, struct vattr *va)
 {
-	int isdir;
-
-	isdir = (d->qid.type & GEFS_QTDIR);
-	va->va_type = isdir ? VDIR : VREG;
-	va->va_mode = (d->mode & 0777) | (isdir ? S_IFDIR : 0);
+	if (d->qid.type & GEFS_QTLINK){
+		va->va_type = VLNK;
+		va->va_mode = S_IFLNK | (d->mode & 0777);
+	}else if (d->qid.type & GEFS_QTDIR){
+		va->va_type = VDIR;
+		va->va_mode = S_IFDIR | (d->mode & 0777);
+	}else{
+		va->va_type = VREG;
+		va->va_mode = (d->mode & 0777);
+	}
 	va->va_uid = d->uid;
 	va->va_gid = d->gid;
 	va->va_nlink = 1;

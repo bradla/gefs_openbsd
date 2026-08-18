@@ -852,6 +852,7 @@ gefs_getblk(Bptr bp, int flg)
 		free(b, M_TEMP, sizeof(Blk));
 		return nil;
 	}
+	b->bp.hash = bp.hash;
 	b->bp.gen = bp.gen;
 	b->alloced = getcallerpc(&bp);
 	gefs_pin(b);

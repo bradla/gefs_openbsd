@@ -107,6 +107,8 @@ enum {
 
 	/* configuration */
 	Kconf,	/* name[] => value[] */
+
+	Khref,	/* qid[8] => refs[8] 			hardlink refs */
 };
 
 enum {
@@ -310,24 +312,27 @@ enum{
 };
 
 /* bits in Qid.type */
-#define GEFS_QTDIR		0x80		/* type bit for directories */
+#define GEFS_QTDIR	0x80		/* type bit for directories */
 #define GEFS_QTAPPEND	0x40		/* type bit for append only files */
-#define GEFS_QTEXCL		0x20		/* type bit for exclusive use files */
-#define GEFS_QTMOUNT		0x10		/* type bit for mounted channel */
-#define GEFS_QTAUTH		0x08		/* type bit for authentication file */
-#define GEFS_QTTMP		0x04		/* type bit for not-backed-up file */
-#define GEFS_QTFILE		0x00		/* plain file */
+#define GEFS_QTEXCL	0x20		/* type bit for exclusive use files */
+#define GEFS_QTMOUNT	0x10		/* type bit for mounted channel */
+#define GEFS_QTAUTH	0x08		/* type bit for authentication file */
+#define GEFS_QTTMP	0x04		/* type bit for not-backed-up file */
+#define	GEFS_QTLINK	0x01		/* type bit for symlink */
+#define GEFS_QTFILE	0x00		/* plain file */
 
 /* bits in Dir.mode */
-#define GEFS_DMDIR		0x80000000	/* mode bit for directories */
+#define GEFS_DMDIR	0x80000000	/* mode bit for directories */
 #define GEFS_DMAPPEND	0x40000000	/* mode bit for append only files */
-#define GEFS_DMEXCL		0x20000000	/* mode bit for exclusive use files */
-#define GEFS_DMMOUNT		0x10000000	/* mode bit for mounted channel */
-#define GEFS_DMAUTH		0x08000000	/* mode bit for authentication file */
-#define GEFS_DMTMP		0x04000000	/* mode bit for non-backed-up files */
-#define GEFS_DMREAD		0x4		/* mode bit for read permission */
-#define GEFS_DMWRITE		0x2		/* mode bit for write permission */
-#define GEFS_DMEXEC		0x1		/* mode bit for execute permission */
+#define GEFS_DMEXCL	0x20000000	/* mode bit for exclusive use files */
+#define GEFS_DMMOUNT	0x10000000	/* mode bit for mounted channel */
+#define GEFS_DMAUTH	0x08000000	/* mode bit for authentication file */
+#define GEFS_DMTMP	0x04000000	/* mode bit for non-backed-up files */
+#define GEFS_DMREAD	0x4		/* mode bit for read permission */
+#define GEFS_DMWRITE	0x2		/* mode bit for write permission */
+#define GEFS_DMEXEC	0x1		/* mode bit for execute permission */
+
+#define GEFS_ENT_REFC	0x1		/* attribute bit to track hardlinks */
 
 /*
  * Operations for the allocation log.
