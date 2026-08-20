@@ -110,6 +110,10 @@ packdval(char *p, int sz, Xdir *d)
 	PACK32(p, d->uid);	p += 4;
 	PACK32(p, d->gid);	p += 4;
 	PACK32(p, d->muid);	p += 4;
+	if (d->flag & GEFS_FDEVNOD) {
+		PACK32(p, d->devt);	p += 4;
+		PACK32(p, d->rdev);	p += 4;
+	}
 	assert(p <= e);
 	return p;
 }
@@ -138,6 +142,13 @@ kv2dir(Kvp *kv, Xdir *d)
 	d->uid		= UNPACK32(v);	v += 4;
 	d->gid		= UNPACK32(v);	v += 4;
 	d->muid		= UNPACK32(v);	v += 4;
+	if (d->flag & GEFS_FDEVNOD) {
+		d->devt = UNPACK32(v);	v += 4;
+		d->rdev = UNPACK32(v);	v += 4;
+	}else{
+		d->devt = 0;
+		d->rdev = 0;
+	}
 	assert(v <= ev);
 	if(k != ek)
 		panic("broken dir");
@@ -148,9 +159,14 @@ kv2dir(Kvp *kv, Xdir *d)
 void
 dir2statbuf(Xdir *d, struct vattr *va)
 {
-	if (d->qid.type & GEFS_QTLINK){
+	va->va_rdev = 0;
+	if (d->flag & GEFS_FSYMLINK){
 		va->va_type = VLNK;
 		va->va_mode = S_IFLNK | (d->mode & 0777);
+	}else if (d->flag & GEFS_FDEVNOD) {
+		va->va_type = gefs_d2v(d->devt);
+		va->va_rdev = d->rdev;
+		va->va_mode = gefs_d2m(d->devt) | (d->mode & 0777);
 	}else if (d->qid.type & GEFS_QTDIR){
 		va->va_type = VDIR;
 		va->va_mode = S_IFDIR | (d->mode & 0777);
@@ -175,7 +191,6 @@ dir2statbuf(Xdir *d, struct vattr *va)
 	va->va_ctime.tv_nsec = d->mtime%Nsec;
 	va->va_gen = d->qid.vers;
 	va->va_flags = 0;	// TODO
-	va->va_rdev = 0;
 	va->va_bytes = d->length;
 	va->va_filerev = d->qid.vers;
 	va->va_vaflags = 0;
@@ -537,4 +552,40 @@ kv2dirent(Kvp *kv, char *buf, int nbuf)
 	memcpy(dp->d_name, name, namlen + 1);
 
 	return reclen;
+}
+
+int
+gefs_v2d(int v)
+{
+	switch(v){
+	case VBLK:	return GEFS_DEVBLK;
+	case VCHR:	return GEFS_DEVCHR;
+	case VSOCK:	return GEFS_DEVSOCK;
+	case VFIFO:	return GEFS_DEVFIFO;
+	default:	panic("bad device");
+	};
+}
+
+int
+gefs_d2v(int d)
+{
+	switch(d){
+	case GEFS_DEVBLK:	return VBLK;
+	case GEFS_DEVCHR:	return VCHR;
+	case GEFS_DEVSOCK:	return VSOCK;
+	case GEFS_DEVFIFO:	return VFIFO;
+	default:	panic("bad device");
+	};
+}
+
+int
+gefs_d2m(int d)
+{
+	switch(d){
+	case GEFS_DEVBLK:	return S_IFBLK;
+	case GEFS_DEVCHR:	return S_IFCHR;
+	case GEFS_DEVSOCK:	return S_IFSOCK;
+	case GEFS_DEVFIFO:	return S_IFIFO;
+	default:	panic("bad device");
+	};
 }

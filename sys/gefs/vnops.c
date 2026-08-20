@@ -293,7 +293,6 @@ gefs_lookup(void *v)
 	rw_exit(&dent->lk);
 	name = cnp->cn_nameptr;
 	nname = cnp->cn_namelen;
-	printf("gefs_lookup %.*s\n", nname, name);
 	if(nname > Maxname){
 		e = ENAMETOOLONG;
 		goto Out;
@@ -370,7 +369,7 @@ gefs_lookup(void *v)
 	(*vpp)->v_data = dent;
 	if(dent->d.qid.type & GEFS_QTDIR)
 		(*vpp)->v_type = VDIR;
-	else if(dent->d.qid.type & GEFS_QTLINK)
+	else if(dent->d.flag & GEFS_FSYMLINK)
 		(*vpp)->v_type = VLNK;
 	else
 		(*vpp)->v_type = VREG;
@@ -386,7 +385,6 @@ Out:
 int
 gefs_open(void *v)
 {
-	printf("open!\n");
 #ifdef NOTYET
 	char *p, *e, buf[Kvmax];
 	int mbits;
@@ -521,7 +519,8 @@ gefs_touch(Dent *de, Msg *msg)
 
 int
 gefs_create1(struct vnode *dvp, struct vnode **vpp,
-    struct componentname *cnp, struct vattr *vap, int qtype, vlong len)
+    struct componentname *cnp, struct vattr *vap,
+    int qtype, uvlong flag, vlong len, int devt, dev_t rdev)
 {
 	char *p, buf[Kvmax], upkbuf[Keymax], upvbuf[Maxent], name[Keymax];
 	struct timespec now;
@@ -557,8 +556,8 @@ gefs_create1(struct vnode *dvp, struct vnode **vpp,
 	rw_exit(&pde->lk);
 
 	nm = 0;
-	d.flag = 0;
 	d.qid.type = 0;
+	d.flag = flag;
 	if(perm & GEFS_DMDIR)
 		d.qid.type |= GEFS_QTDIR;
 	if(perm & GEFS_DMAPPEND)
@@ -567,8 +566,6 @@ gefs_create1(struct vnode *dvp, struct vnode **vpp,
 		d.qid.type |= GEFS_QTEXCL;
 	if(perm & GEFS_DMTMP)
 		d.qid.type |= GEFS_QTTMP;
-	if(qtype & GEFS_QTLINK)
-		d.qid.type |= GEFS_QTLINK;
 	nanotime(&now);
 	d.qid.path = fs->nextqid++;
 	d.qid.vers = 0;
@@ -581,6 +578,8 @@ gefs_create1(struct vnode *dvp, struct vnode **vpp,
 	d.uid = cnp->cn_cred->cr_uid;
 	d.gid = dgid;
 	d.muid = d.uid;
+	d.devt = devt;
+	d.rdev = rdev;
 
 	mb[nm].op = Oinsert;
 	dir2kv(pde->d.qid.path, &d, &mb[nm].p, buf, sizeof(buf));
@@ -618,7 +617,7 @@ gefs_create1(struct vnode *dvp, struct vnode **vpp,
 	(*vpp)->v_data = de;
 	if(de->d.qid.type & GEFS_QTDIR)
 		(*vpp)->v_type = VDIR;
-	else if(de->d.qid.type & GEFS_QTLINK)
+	else if(de->d.flag & GEFS_FSYMLINK)
 		(*vpp)->v_type = VLNK;
 	else
 		(*vpp)->v_type = VREG;
@@ -685,7 +684,7 @@ gefs_create(void *v)
 	int err;
 
 	rw_enter(&fs->mutlk, RW_WRITE);
-	err = gefs_create1(dvp, vpp, cnp, vap, GEFS_QTFILE, 0);
+	err = gefs_create1(dvp, vpp, cnp, vap, GEFS_QTFILE, 0, 0, 0, VNOVAL);
 	rw_exit(&fs->mutlk);
 	gefs_epochclean();
 	return err;
@@ -702,7 +701,7 @@ gefs_mkdir(void *v)
 	int err;
 
 	rw_enter(&fs->mutlk, RW_WRITE);
-	err = gefs_create1(dvp, vpp, cnp, vap, GEFS_QTDIR, 0);
+	err = gefs_create1(dvp, vpp, cnp, vap, GEFS_QTDIR, 0, 0, 0, VNOVAL);
 	rw_exit(&fs->mutlk);
 	gefs_epochclean();
 	return err;
@@ -721,10 +720,32 @@ gefs_symlink(void *v)
 
 	len = strlen(ap->a_target);
 	rw_enter(&fs->mutlk, RW_WRITE);
-	if((err = gefs_create1(dvp, vpp, cnp, vap, GEFS_QTLINK, len)) == 0)
+	if((err = gefs_create1(dvp, vpp, cnp, vap, GEFS_QTFILE, GEFS_FSYMLINK, len, 0, VNOVAL)) == 0)
 		err = gefs_writestr(*vpp, ap->a_target, len);
 	rw_exit(&fs->mutlk);
 	gefs_epochclean();
+	if(*vpp != NULL)
+		vput(*vpp);
+	return err;
+}
+
+int
+gefs_mknod(void *v)
+{
+	struct vop_mknod_args *ap = v;
+	struct vnode *dvp = ap->a_dvp;
+	struct vattr *vap = ap->a_vap;
+	struct vnode **vpp = ap->a_vpp;
+	struct componentname *cnp = ap->a_cnp;
+	int err;
+
+	rw_enter(&fs->mutlk, RW_WRITE);
+	err = gefs_create1(dvp, vpp, cnp, vap, GEFS_QTFILE, GEFS_FDEVNOD, 0,
+	    gefs_v2d(vap->va_type), vap->va_rdev);
+	rw_exit(&fs->mutlk);
+	gefs_epochclean();
+	if(*vpp != NULL)
+		vput(*vpp);
 	return err;
 }
 
@@ -1591,7 +1612,6 @@ int
 gefs_inactive(void *v)
 {
 	struct vop_inactive_args *ap = v;
-	printf("gefs_inactive\n");
 	VOP_UNLOCK(ap->a_vp);
 	return 0;
 }
@@ -1613,7 +1633,7 @@ gefs_reclaim(void *v)
 const struct vops gefs_vops = {
 	.vop_lookup	= gefs_lookup,
 	.vop_create	= gefs_create,
-	.vop_mknod	= (void *)eopnotsupp,
+	.vop_mknod	= gefs_mknod,
 	.vop_open	= gefs_open,
 	.vop_close	= gefs_close,
 	.vop_access	= gefs_access,

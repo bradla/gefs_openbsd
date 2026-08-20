@@ -397,7 +397,7 @@ gefs_sweep(void *p)
 			}
 			printf("gefs: ending\n");
 			rw_enter(&fs->quitlk, RW_WRITE);
-			fs->quitrz = 1;
+			fs->quitrz = 0;
 			wakeup(&fs->quitrz);
 			rw_exit(&fs->quitlk);
 			kthread_exit(0);

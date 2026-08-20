@@ -190,6 +190,10 @@ int	gefs_syncfs(void);
 void	gefs_sweep(void*);
 void	runsnap(int, void*);
 
+int	gefs_v2d(int);
+int	gefs_d2v(int);
+int	gefs_d2m(int);
+
 /* fuzzing and testing */
 void	fzinit(void);
 void	fzwrite(int, void*);

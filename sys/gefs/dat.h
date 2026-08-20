@@ -132,6 +132,7 @@ enum {
 	Qdump	= Qmagic,
 	Qctl,
 	Qstatus,
+	Qdev,
 };
 
 #define Zb (Bptr){-1, -1, -1}
@@ -318,8 +319,12 @@ enum{
 #define GEFS_QTMOUNT	0x10		/* type bit for mounted channel */
 #define GEFS_QTAUTH	0x08		/* type bit for authentication file */
 #define GEFS_QTTMP	0x04		/* type bit for not-backed-up file */
-#define	GEFS_QTLINK	0x01		/* type bit for symlink */
 #define GEFS_QTFILE	0x00		/* plain file */
+
+#define GEFS_DEVBLK	1
+#define GEFS_DEVCHR	2
+#define GEFS_DEVSOCK	3
+#define GEFS_DEVFIFO	4
 
 /* bits in Dir.mode */
 #define GEFS_DMDIR	0x80000000	/* mode bit for directories */
@@ -332,7 +337,9 @@ enum{
 #define GEFS_DMWRITE	0x2		/* mode bit for write permission */
 #define GEFS_DMEXEC	0x1		/* mode bit for execute permission */
 
-#define GEFS_ENT_REFC	0x1		/* attribute bit to track hardlinks */
+#define GEFS_FSYMLINK	0x1		/* attribute bit to track symlinks */
+#define GEFS_FREFCNT	0x2		/* attribute to indicate refcount */
+#define GEFS_FDEVNOD	0x4		/* attribute to indicate refcount */
 
 /*
  * Operations for the allocation log.
@@ -612,8 +619,6 @@ struct Gefs {
 	Trace	*trace;
 	Along	traceidx;
 	long	ntrace;
-
-int whereami;
 };
 
 struct Arena {
@@ -649,6 +654,8 @@ struct Xdir {
 	int	gid;	/* group name */
 	int	muid;	/* last modifier name */
 	char	*name;	/* last element of path */
+	int	devt;	/* device type (if flag set) */
+	dev_t	rdev;	/* device (if flag set) */
 };
 
 struct Dent {
