@@ -112,7 +112,6 @@ gefs_syncblk(Blk *b)
 	bassert(b, gefs_checkflag(b, Bfinal, 0));
 	bassert(b, b->bp.addr >= 0);
 	tracex("syncblk", b->bp, b->type, -1);
-	printf("syncblk %llx type %d gen %lld\n", b->bp.addr, b->type, b->bp.gen);
 	if(gefs_rawio(b, B_WRITE) != 0)
 		panic("%s: write @%llx", Eio, b->bp.addr);
 	gefs_setflag(b, 0, Bdirty);
@@ -639,7 +638,7 @@ gefs_blkalloc_lk(Arena *a, int seq)
 	}
 	a->used += Blksz;
 	tracex("blkalloc" , Zb, b, getcallerpc(&a));
-	printf("blkalloc %llx seq %d caller %p\n", b, seq, (void*)getcallerpc(&a));
+//	printf("blkalloc %llx seq %d caller %p\n", b, seq, (void*)getcallerpc(&a));
 	return b;
 }
 

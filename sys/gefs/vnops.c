@@ -9,6 +9,8 @@
 #include <sys/mount.h>
 #include <sys/malloc.h>
 #include <sys/pool.h>
+#include <sys/specdev.h>
+#include <miscfs/fifofs/fifo.h>
 
 #include "u.h"
 #include "avl.h"
@@ -19,6 +21,8 @@
 const char zeroblock[Blksz];
 
 const struct vops gefs_vops;
+const struct vops gefs_devops;
+const struct vops gefs_fifoops;
 int gefs_read1(struct vnode *vp, struct uio *uio);
 
 int
@@ -259,6 +263,53 @@ gefs_vget(struct mount *mp, ino_t ino, struct vnode **vpp)
 	return e;
 }
 
+void
+gefs_devinit(struct vnode **vpp, Dent *de)
+{
+	struct vnode *vp, *nvp;
+
+	vp = *vpp;
+	vp->v_type = gefs_d2v(de->d.devt);
+printf("devinit: %d\n", vp->v_type);
+	switch(vp->v_type){
+	case VCHR:
+	case VBLK:
+printf("setting ops\n");
+		if ((nvp = checkalias(vp, de->d.rdev, vp->v_mount)) != NULL) {
+			/*
+			 * Discard unneeded vnode, but save its inode.
+			 * Note that the lock is carried over in the inode
+			 * to the replacement vnode.
+			 */
+			nvp->v_data = vp->v_data;
+			vp->v_data = NULL;
+			vp->v_op = &spec_vops;
+#ifdef VFSLCKDEBUG
+			vp->v_flag &= ~VLOCKSWORK;
+#endif
+			vrele(vp);
+			vgone(vp);
+			/*
+			 * Reinitialize aliased inode.
+			 */
+			vp = nvp;
+		}
+		vp->v_op = &gefs_devops;
+		break;
+	case VFIFO:
+#ifdef FIFO
+		vp->v_op = &gefs_fifoops;
+		break;
+#else
+		return (EOPNOTSUPP);
+#endif
+	default:
+		break;
+	}
+	*vpp = vp;
+}
+
+
 int
 gefs_lookup(void *v)
 {
@@ -353,24 +404,13 @@ gefs_lookup(void *v)
 		*vpp = nil;
 		goto Out;
 	}
-//	if(mnt != f->mnt){
-//		gefs_clunkmount(f->mnt);
-//		atomic_add_int_nv(&mnt->ref, 1);
-//		f->mnt = mnt;
-//	}
-//	f->qpath = qpath;
-//	f->pqpath = up;
-//	f->dent = dent;
-//	f->dir = dir;
-//	f->duid = duid;
-//	f->dgid = dgid;
-//	f->dmode = dmode;
-//	rw_exit(&f->lk);
 	(*vpp)->v_data = dent;
 	if(dent->d.qid.type & GEFS_QTDIR)
 		(*vpp)->v_type = VDIR;
 	else if(dent->d.flag & GEFS_FSYMLINK)
 		(*vpp)->v_type = VLNK;
+	else if(dent->d.flag & GEFS_FDEVNOD)
+		gefs_devinit(vpp, dent);
 	else
 		(*vpp)->v_type = VREG;
 	if(!(cnp->cn_flags&LOCKPARENT)||!(cnp->cn_flags&ISLASTCN))
@@ -619,6 +659,8 @@ gefs_create1(struct vnode *dvp, struct vnode **vpp,
 		(*vpp)->v_type = VDIR;
 	else if(de->d.flag & GEFS_FSYMLINK)
 		(*vpp)->v_type = VLNK;
+	else if(de->d.flag & GEFS_FDEVNOD)
+		(*vpp)->v_type = gefs_d2v(de->d.devt);
 	else
 		(*vpp)->v_type = VREG;
 //	rw_exit(&f->lk);
@@ -886,6 +928,13 @@ gefs_rmdir(void *v)
 int
 gefs_close(void *v)
 {
+	struct vop_read_args *ap = v;
+	struct vnode *vp = ap->a_vp;
+
+	if(vp->v_op == &gefs_devops)
+		return spec_close(ap);
+	if(vp->v_op == &gefs_fifoops)
+		return fifo_close(ap);
 	return 0;
 }
 
@@ -1000,7 +1049,7 @@ gefs_write(void *v)
 	struct vnode *vp = ap->a_vp;
 	struct uio *uio = ap->a_uio;
 	struct timespec now;
-	Dent *dent;
+	Dent *de;
 	Mount *mnt;
 	int e;
 
@@ -1013,8 +1062,10 @@ gefs_write(void *v)
 
 	if(atomic_load_int(&fs->rdonly))
 		return EPERM;
+	de = vp->v_data;
+	if(de->d.flag & GEFS_FDEVNOD)
+		return spec_write(ap);
 	mnt = vp->v_mount->mnt_data;
-	dent = vp->v_data;
 	nkv = howmany(uio->uio_resid, Blksz) + 2;
 	msz = nkv*(sizeof(Msg) + sizeof(Bptr) + Offksz + Ptrsz);
 	kv = emalloc(msz, 0);
@@ -1022,11 +1073,10 @@ gefs_write(void *v)
 	kbuf = (char*)(bp + nkv);
 	vbuf = kbuf + nkv*Offksz;
 	rw_enter(&fs->mutlk, RW_WRITE);
-//	rw_enter(&f->lk, RW_WRITE);
-	while(dent->trunc)
-		rwsleep(&dent->truncrz, &fs->mutlk, IPL_NONE, "truncate", 0);
-	rw_enter(&dent->lk, RW_WRITE);
-	if(dent->gone){
+	while(de->trunc)
+		rwsleep(&de->truncrz, &fs->mutlk, IPL_NONE, "truncate", 0);
+	rw_enter(&de->lk, RW_WRITE);
+	if(de->gone){
 		e = EINVAL;
 		goto error;
 	}
@@ -1039,7 +1089,7 @@ gefs_write(void *v)
 		goto error;
 	}
 	if(ap->a_ioflag & IO_APPEND)
-		o = dent->d.length;
+		o = de->d.length;
 	t = agetp(&mnt->root);
 	for(i = 0; c != 0; i++){
 		assert(i < nkv);
@@ -1049,7 +1099,7 @@ gefs_write(void *v)
 		kv[i].p.k.nk = Offksz;
 		kv[i].p.v.v = vbuf + i*Ptrsz;
 		kv[i].p.v.nv = Ptrsz;
-		n = gefs_writeb(mnt, dent, &kv[i], &bp[i], uio, o, c, dent->d.length);
+		n = gefs_writeb(mnt, de, &kv[i], &bp[i], uio, o, c, de->d.length);
 		if(n == -1){
 			e = EIO;
 			goto ewrite;
@@ -1061,21 +1111,21 @@ gefs_write(void *v)
 
 	p = sbuf;
 	kv[i].op = Owstat;
-	kv[i].p.k = dent->k;
+	kv[i].p.k = de->k;
 	*p++ = 0;
-	if(o > dent->d.length){ 
+	if(o > de->d.length){ 
 		sbuf[0] |= Owsize;
 		PACK64(p, o);
 		p += 8;
-		dent->d.length = o;
+		de->d.length = o;
 	}
 	nanotime(&now);
 	sbuf[0] |= Owmtime;
-	dent->d.mtime = SEC_TO_NSEC(now.tv_sec) + now.tv_nsec;
-	PACK64(p, dent->d.mtime);
+	de->d.mtime = SEC_TO_NSEC(now.tv_sec) + now.tv_nsec;
+	PACK64(p, de->d.mtime);
 	p += 8;
 	sbuf[0] |= Owmuid;
-	PACK32(p, dent->d.uid);
+	PACK32(p, de->d.uid);
 	p += 4;
 
 	kv[i].p.v.v = sbuf;
@@ -1085,7 +1135,7 @@ gefs_write(void *v)
 		goto ewrite;
 	}
 
-	rw_exit(&dent->lk);
+	rw_exit(&de->lk);
 //	rw_exit(&f->lk);
 	rw_exit(&fs->mutlk);
 	gefs_epochclean();
@@ -1097,7 +1147,7 @@ ewrite:
 		for(j = 0; j < i; j++)
 			gefs_freebp(t, bp[j]);
 error:
-	rw_exit(&dent->lk);
+	rw_exit(&de->lk);
 //	rw_exit(&f->lk);
 	rw_exit(&fs->mutlk);
 	gefs_epochclean();
@@ -1459,28 +1509,28 @@ gefs_read1(struct vnode *vp, struct uio *uio)
 {
 	vlong n, c, o, fo;
 	Mount *mnt;
-	Dent *e;
+	Dent *de;
 	Tree *t;
 	Blk *b;
 	int err;
 
 	gefs_epochstart();
-	e = vp->v_data;
+	de = vp->v_data;
 	err = 0;
 	mnt = vp->v_mount->mnt_data;
-	rw_enter(&e->lk, RW_READ);
-	if(uio->uio_offset >= e->d.length){
-		rw_exit(&e->lk);
+	rw_enter(&de->lk, RW_READ);
+	if(uio->uio_offset >= de->d.length){
+		rw_exit(&de->lk);
 		gefs_epochend();
 		return 0;
 	}
 	t = mnt->root;
 	c = uio->uio_resid;
 	o = uio->uio_offset;
-	if(o + c > e->d.length)
-		c = e->d.length - o;
+	if(o + c > de->d.length)
+		c = de->d.length - o;
 	while(c > 0){
-		b = gefs_readb(t, e, o, &fo);
+		b = gefs_readb(t, de, o, &fo);
 		n = Blksz - fo;
 		if(n > c)
 			n = c;
@@ -1495,7 +1545,7 @@ gefs_read1(struct vnode *vp, struct uio *uio)
 		o += n;
 		c -= n;
 	}
-	rw_exit(&e->lk);
+	rw_exit(&de->lk);
 	gefs_epochend();
 	return err;
 }
@@ -1626,9 +1676,10 @@ gefs_reclaim(void *v)
 
 	gefs_clunkdent(mnt, dent);
 	vp->v_data = NULL;
+	if(vp->v_op == &gefs_fifoops)
+		return fifo_reclaim(v);
 	return 0;
 }
-
 
 const struct vops gefs_vops = {
 	.vop_lookup	= gefs_lookup,
@@ -1664,5 +1715,82 @@ const struct vops gefs_vops = {
 	.vop_islocked	= nullop,
 	.vop_pathconf	= (void *)eopnotsupp,
 	.vop_advlock	= (void *)eopnotsupp,
-	.vop_bwrite	= (void *)eopnotsupp,
+	.vop_bwrite	= vop_generic_bwrite,
+};
+
+const struct vops gefs_devops = {
+	.vop_close	= gefs_close,
+	.vop_access	= gefs_access,
+	.vop_getattr	= gefs_getattr,
+	.vop_setattr	= gefs_setattr,
+	.vop_fsync	= gefs_fsync,
+	.vop_inactive	= gefs_inactive,
+	.vop_reclaim	= gefs_reclaim,
+	.vop_lock	= nullop,
+	.vop_unlock	= nullop,
+	.vop_print	= NULL,
+	.vop_islocked	= nullop,
+
+	/* XXX: Keep in sync with spec_vops */
+	.vop_lookup	= vop_generic_lookup,
+	.vop_create	= vop_generic_badop,
+	.vop_mknod	= vop_generic_badop,
+	.vop_open	= spec_open,
+	.vop_ioctl	= spec_ioctl,
+	.vop_read	= spec_read,
+	.vop_write	= spec_write,
+	.vop_kqfilter	= spec_kqfilter,
+	.vop_revoke	= vop_generic_revoke,
+	.vop_remove	= vop_generic_badop,
+	.vop_link	= vop_generic_badop,
+	.vop_rename	= vop_generic_badop,
+	.vop_mkdir	= vop_generic_badop,
+	.vop_rmdir	= vop_generic_badop,
+	.vop_symlink	= vop_generic_badop,
+	.vop_readdir	= vop_generic_badop,
+	.vop_readlink	= vop_generic_badop,
+	.vop_abortop	= vop_generic_badop,
+	.vop_bmap	= vop_generic_bmap,
+	.vop_strategy	= spec_strategy,
+	.vop_pathconf	= spec_pathconf,
+	.vop_advlock	= spec_advlock,
+	.vop_bwrite	= vop_generic_bwrite,
+};
+
+const struct vops gefs_fifoops = {
+	.vop_close	= gefs_close,
+	.vop_access	= gefs_access,
+	.vop_getattr	= gefs_getattr,
+	.vop_setattr	= gefs_setattr,
+	.vop_fsync	= gefs_fsync,
+	.vop_inactive	= gefs_inactive,
+	.vop_reclaim	= gefs_reclaim,
+	.vop_lock	= nullop,
+	.vop_unlock	= nullop,
+	.vop_print	= NULL,
+	.vop_islocked	= nullop,
+
+	/* XXX: Keep in sync with fifo_vops */
+	.vop_lookup	= vop_generic_lookup,
+	.vop_create	= vop_generic_badop,
+	.vop_mknod	= vop_generic_badop,
+	.vop_read	= fifo_read,
+	.vop_write	= fifo_write,
+	.vop_open	= fifo_open,
+	.vop_ioctl	= fifo_ioctl,
+	.vop_kqfilter	= fifo_kqfilter,
+	.vop_revoke	= vop_generic_revoke,
+	.vop_remove	= vop_generic_badop,
+	.vop_link	= vop_generic_badop,
+	.vop_rename	= vop_generic_badop,
+	.vop_mkdir	= vop_generic_badop,
+	.vop_rmdir	= vop_generic_badop,
+	.vop_symlink	= vop_generic_badop,
+	.vop_readdir	= vop_generic_badop,
+	.vop_readlink	= vop_generic_badop,
+	.vop_abortop	= vop_generic_badop,
+	.vop_bmap	= vop_generic_bmap,
+	.vop_strategy	= vop_generic_badop,
+	.vop_pathconf	= fifo_pathconf,
+	.vop_advlock	= fifo_advlock
 };

@@ -1284,7 +1284,6 @@ gefs_btupsert(Tree *t, Msg *msg, int nmsg)
 		assert(msg[i].p.k.nk <= Keymax);
 		assert(msg[i].p.v.nv <= Inlmax);
 		sz += msgsz(&msg[i]);
-gefs_dump_msg(&msg[i], 0); printf("\n");
 	}
 	npull = 0;
 Again:
@@ -1575,8 +1574,6 @@ Again:
 		}
 	}
 	if(m.p.k.nk < s->pfx.nk || memcmp(m.p.k.k, s->pfx.k, s->pfx.nk) != 0){
-gefs_dump_key(&m.p.k);
-gefs_dump_key(&s->pfx);
 		s->donescan = 1;
 		return 0;
 	}
