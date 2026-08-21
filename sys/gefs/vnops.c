@@ -270,11 +270,9 @@ gefs_devinit(struct vnode **vpp, Dent *de)
 
 	vp = *vpp;
 	vp->v_type = gefs_d2v(de->d.devt);
-printf("devinit: %d\n", vp->v_type);
 	switch(vp->v_type){
 	case VCHR:
 	case VBLK:
-printf("setting ops\n");
 		if ((nvp = checkalias(vp, de->d.rdev, vp->v_mount)) != NULL) {
 			/*
 			 * Discard unneeded vnode, but save its inode.
