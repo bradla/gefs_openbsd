@@ -105,7 +105,6 @@ gefs_attach(struct mount *mp, char *aname, struct vnode **vpp)
 	Mount *mnt;
 	Dent *de;
 	Tree *t;
-//	Fid *f;
 	char *p;
 	int e;
 	Xdir d;

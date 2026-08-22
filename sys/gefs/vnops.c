@@ -319,7 +319,6 @@ gefs_lookup(void *v)
 	int nname;
 	vlong qpath, up;
 	Dent *dent;
-//	Fid *o, *f;
 	Mount *mnt;
 	Tree *t;
 	Xdir d;
@@ -429,7 +428,6 @@ gefs_open(void *v)
 	Tree *t;
 	Fcall r;
 	Xdir d;
-	Fid *f;
 	Kvp kv;
 	Msg mb;
 
@@ -566,7 +564,6 @@ gefs_create1(struct vnode *dvp, struct vnode **vpp,
 	Mount *mnt;
 	Dent *de, *pde;
 	Msg mb[3];
-//	Fid *f, *n;
 	Xdir d;
 
 	perm = vap->va_mode & 0777;
@@ -811,7 +808,6 @@ gefs_remove1(struct vnode *dvp, struct vnode *vp)
 	Dent *dent;
 	Tree *t;
 	Kvp kv;
-//	Fid *f;
 
 //	f = vp->v_data;
 	dent = vp->v_data;
@@ -939,42 +935,6 @@ gefs_close(void *v)
 int
 gefs_access(void *v)
 {
-#ifdef NOTYET
-	struct vop_access_args *ap = v;
-	struct vnode *vp = ap->a_vp;
-	mode_t mode = ap->a_mode;
-	Fid *f = vp->v_data;
-
-	/*
-	 * Disallow write attempts on read-only file systems;
-	 * unless the file is a socket, fifo, or a block or
-	 * character device resident on the file system.
-	 */
-	if (mode & VWRITE) {
-		switch (vp->v_type) {
-			int error;
-		case VDIR:
-		case VLNK:
-		case VREG:
-			if (vp->v_mount->mnt_flag & MNT_RDONLY)
-				return (EROFS);
-
-			if ((error = getinoquota(ip)) != 0)
-				return (error);
-			break;
-		case VBAD:
-		case VBLK:
-		case VCHR:
-		case VSOCK:
-		case VFIFO:
-		case VNON:
-			break;
-
-		}
-	}
-	return (vaccess(vp->v_type, DIP(ip, mode), DIP(ip, uid), DIP(ip, gid),
-	    mode, ap->a_cred));
-#endif
 	return 0;
 }
 
@@ -1192,7 +1152,6 @@ gefs_setattr(void *v)
 	Msg m;
 	Xdir n;
 	Tree *t;
-//	Fid *f;
 
 //	*ao = nil;
 	error = 0;
@@ -1387,7 +1346,6 @@ gefs_rename(void *v)
 	Dent *de, *tde, *tpde;
 	Mount *mnt;
 	Xdir n;
-//	Fid *f, *t;
 	Msg mb[6];
 	Key k;
 	int nm;

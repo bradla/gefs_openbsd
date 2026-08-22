@@ -11,7 +11,6 @@ typedef struct Cron	Cron;
 typedef struct Dent	Dent;
 typedef struct Dlist	Dlist;
 typedef struct Errctx	Errctx;
-//typedef struct Fid	Fid;
 typedef struct Fmsg	Fmsg;
 typedef struct Gefs	Gefs;
 typedef struct Key	Key;
@@ -719,40 +718,7 @@ struct Conn {
 
 	Along	ref;
 
-	/* fid hash table */
-	struct rwlock	fidtablk[Nfidtab];
-//	Fid	*fidtab[Nfidtab];
 };
-//
-//struct Fid {
-//	struct rwlock lk;
-//	Fid	*next;
-//	/*
-//	 * if opened with OEXEC, we want to use a snapshot,
-//	 * instead of the most recent root, to prevent
-//	 * paging in the wrong executable.
-//	 */
-//	Mount	*mnt;
-//	Scan	*scan;	/* in progres scan */
-//	Dent	*dent;	/* (pqid, name) ref, modified on rename */
-//	Dent	*dir;
-//	Amsg	*rclose;	
-//
-//	u32int	fid;
-//	vlong	qpath;
-//	vlong	pqpath;
-//	Along	ref;
-//	int	mode;
-//	int	iounit;
-//
-//	int	uid;
-//	int	duid;
-//	int	dgid;
-//	int	dmode;
-//
-//	char	permit;
-//	char	fromdump;
-//};
 
 enum {
 	POmod,
