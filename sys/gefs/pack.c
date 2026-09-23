@@ -507,7 +507,22 @@ gefs_unpacksb(Gefs *fi, char *p0, int sz)
 	fi->nextqid = UNPACK64(p);		p += 8;
 	fi->nextgen = UNPACK64(p);		p += 8;
 	qgen = UNPACK64(p);			p += 8;
-	atomic_swap_64(&fs->qgen, qgen);
+
+	/* --- */
+
+	// The compiler cannot find atomic_swap_64 on (at least) arm64,
+	// so just swap it manually for the time being. This is not
+	// atomic, of course, but it's just temporary, so I can get it
+	// compiled for testing.
+	//
+	// atomic_swap_64(&fs->qgen, qgen);
+	
+	long long tmpqgen = fs->qgen;
+	fs->qgen = qgen;
+	qgen = tmpqgen;
+
+	/* --- */
+
 	fi->arenabp = emalloc(fi->narena * sizeof(Bptr), 0);
 	for(i = 0; i < fi->narena; i++){
 		fi->arenabp[i].addr = UNPACK64(p);	p += 8;

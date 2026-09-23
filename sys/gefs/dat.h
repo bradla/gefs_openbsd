@@ -568,10 +568,10 @@ struct Gefs {
 	Along	nprocs;
 
 	struct rwlock	synclk;
-	char		syncrz;
+	short		syncrz;
 
 	struct rwlock	quitlk;
-	char		quitrz;
+	short		quitrz;
 
 	struct rwlock	mountlk;
 	Aptr	mounts;	/* Mount* */
@@ -612,7 +612,7 @@ struct Gefs {
 
 	/* preallocated deferred frees */
 	struct rwlock	bfreelk;
-	char	bfreerz;
+	short	bfreerz;
 	Bfree	*bfree;
 
 	Trace	*trace;
