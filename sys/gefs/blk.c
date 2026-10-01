@@ -536,14 +536,12 @@ gefs_compresslog(Arena *a)
 	nblks = (sz+Logspc)/(Logspc - Logslop) + 16*nr/(Logspc-Logslop) + 1;
 	if((blks = malloc(nblks*sizeof(vlong), M_TEMP, M_ZERO)) == nil)
 		return ENOMEM;
-//	if(waserror()){
-//		free(blks);
-//		nexterror();
-//	}
 	for(i = 0; i < nblks; i++){
 		blks[i] = gefs_blkalloc_lk(a, 1);
-		if(blks[i] == -1)
-			error(Efull);
+		if(blks[i] == -1){
+			free(blks);
+			return ENOSPC;
+		}
 	}
 
 	/* fill up the log with the ranges from the tree */
@@ -564,7 +562,7 @@ gefs_compresslog(Arena *a)
 		b->logsz += 16;
 	}
 	gefs_finalize(b);
-	gefs_syncblk(b);
+	gefs_syncblk(b);	/* panic on failure */
 
 	/*
 	 * now we have a valid freelist, and we can start
@@ -584,7 +582,6 @@ gefs_compresslog(Arena *a)
 	/* May add blocks to new log */
 	for(; i < nblks; i++)
 		gefs_blkdealloc_lk(a, blks[i]);
-//	poperror();
 	free(blks, nblks*sizeof(vlong), M_TEMP);
 	return 0;
 }
@@ -612,10 +609,10 @@ gefs_blkalloc_lk(Arena *a, int seq)
 		r = (Arange*)avlmin(a->free);
 	else
 		r = (Arange*)avlmax(a->free);
+	if(r == nil)
+		return -1;
 	if(!fs->usereserve && a->size - a->used <= a->reserve)
 		return -1;
-	if(r == nil)
-		gefs_broke(Estuffed);
 
 	/*
 	 * A bit of sleight of hand here:
