@@ -34,7 +34,8 @@ struct Path {
 
 #define efreeblk(t, b) do { \
 	if(b != nil) \
-		freeblk(t, b); \
+		gefs_freeblk(t, b); \
+		gefs_dropblk(b); \
 	} while(0)
 
 static void
@@ -494,8 +495,8 @@ pullmsg(Path *p, int i, Kvp *v, Msg *m, int *full, int spc)
  *
  * When pidx != -1, 
  */
-static void
-updateleaf(Tree *t, Path *up, Path *p)
+int
+gefs_updateleaf(Tree *t, Path *up, Path *p)
 {
 	char buf[Msgmax];
 	int i, j, c, ok, full, spc;
@@ -517,7 +518,8 @@ updateleaf(Tree *t, Path *up, Path *p)
 	 */
 	full = 0;
 	spc = Leafspc - gefs_blkfill(b);
-	n = gefs_newblk(t, b->type);
+	if((n = gefs_newblk(t, b->type)) == NULL)
+		return ENOSPC;
 	assert(i >= 0 && j >= 0);
 	while(i < b->nval || j < up->hi){
 		if(i >= b->nval)
@@ -593,6 +595,7 @@ updateleaf(Tree *t, Path *up, Path *p)
 	p->npull = (j - up->lo);
 	p->op = POmod;
 	setb(&p->nl, t, n);
+	return 0;
 }
 
 /*
@@ -603,8 +606,8 @@ updateleaf(Tree *t, Path *up, Path *p)
  *
  * When pidx != -1, 
  */
-static void
-updatepiv(Tree *t, Path *up, Path *p, Path *pp)
+static int
+gefs_updatepiv(Tree *t, Path *up, Path *p, Path *pp)
 {
 	char buf[Msgmax];
 	int i, j, r, sz, full, spc;
@@ -613,6 +616,8 @@ updatepiv(Tree *t, Path *up, Path *p, Path *pp)
 
 	b = p->b;
 	n = gefs_newblk(t, b->type);
+	if(n == NULL)
+		return ENOSPC;
 	for(i = 0; i < b->nval; i++){
 		if(pp != nil && i == p->midx){
 			copyup(n, pp, nil);
@@ -683,6 +688,7 @@ updatepiv(Tree *t, Path *up, Path *p, Path *pp)
 	p->npull = (j - up->lo);
 	p->op = POmod;
 	setb(&p->nl, t, n);
+	return 0;
 }
 
 /*
@@ -690,8 +696,8 @@ updatepiv(Tree *t, Path *up, Path *p, Path *pp)
  * would be inserted into. Split must never
  * grow the total height of the tree by more than 1.
  */
-static void
-splitleaf(Tree *t, Path *up, Path *p)
+int
+gefs_splitleaf(Tree *t, Path *up, Path *p)
 {
 	char buf[Msgmax];
 	Blk *b, *d, *l, *r;
@@ -707,15 +713,13 @@ splitleaf(Tree *t, Path *up, Path *p)
 	 * so we want to make a new block.
 	 */
 	b = p->b;
-	l = nil;
-	r = nil;
-//	if(waserror()){
-//		efreeblk(t, l);
-//		efreeblk(t, r);
-//		nexterror();
-//	}
 	l = gefs_newblk(t, b->type);
 	r = gefs_newblk(t, b->type);
+	if(l == nil || r == nil){
+		efreeblk(t, l);
+		efreeblk(t, r);
+		return ENOSPC;
+	}
 
 	d = l;
 	i = 0;
@@ -798,7 +802,7 @@ splitleaf(Tree *t, Path *up, Path *p)
 	p->op = POsplit;
 	setb(&p->nl, t, l);
 	setb(&p->nr, t, r);
-//	poperror();
+	return 0;
 }
 
 /*
@@ -807,8 +811,8 @@ splitleaf(Tree *t, Path *up, Path *p)
  * grow the total height of the tree by more
  * than one.
  */
-static void
-splitpiv(Tree *t, Path *up, Path *p, Path *pp)
+int
+gefs_splitpiv(Tree *t, Path *up, Path *p, Path *pp)
 {
 	int i, copied, halfsz;
 	Blk *b, *d, *l, *r;
@@ -821,15 +825,13 @@ splitpiv(Tree *t, Path *up, Path *p, Path *pp)
 	 * so we want to make a new bp->lock.
 	 */
 	b = p->b;
-	l = nil;
-	r = nil;
-//	if(waserror()){
-//		efreeblk(t, l);
-//		efreeblk(t, r);
-//		nexterror();
-//	}
 	l = gefs_newblk(t, b->type);
 	r = gefs_newblk(t, b->type);
+	if (l == NULL || r == NULL) {
+		efreeblk(t, l);
+		efreeblk(t, r);
+		return ENOSPC;
+	}
 	d = l;
 	copied = 0;
 	halfsz = (2*b->nval + b->valsz)/2;
@@ -864,17 +866,19 @@ splitpiv(Tree *t, Path *up, Path *p, Path *pp)
 	p->op = POsplit;
 	setb(&p->nl, t, l);
 	setb(&p->nr, t, r);
-//	poperror();
+	return 0;
 }
 
-static void
-merge(Tree *t, Path *p, Path *pp, int idx, Blk *a, Blk *b)
+int
+gefs_merge(Tree *t, Path *p, Path *pp, int idx, Blk *a, Blk *b)
 {
 	Blk *d;
 	Msg m;
 	int i;
 
 	d = gefs_newblk(t, a->type);
+	if(d == NULL)
+		return ENOSPC;
 	for(i = 0; i < a->nval; i++){
 		getval(a, i, &m.p);
 		setval(d, &m.p);
@@ -896,6 +900,7 @@ merge(Tree *t, Path *p, Path *pp, int idx, Blk *a, Blk *b)
 	p->midx = idx;
 	pp->op = POmerge;
 	setb(&pp->nl, t, d);
+	return 0;
 }
 
 /*
@@ -922,22 +927,20 @@ splitidx(Blk *l, Blk *r, Msg *m, int idx)
 	return i;
 }
 
-static void
-rotate(Tree *t, Path *p, Path *pp, int midx, Blk *a, Blk *b, int halfpiv)
+int
+gefs_rotate(Tree *t, Path *p, Path *pp, int midx, Blk *a, Blk *b, int halfpiv)
 {
 	int i, o, sz, sp;
 	Blk *d, *l, *r;
 	Msg m;
 
-	l = nil;
-	r = nil;
-//	if(waserror()){
-//		efreeblk(t, l);
-//		efreeblk(t, r);
-//		nexterror();
-//	}
 	l = gefs_newblk(t, a->type);
 	r = gefs_newblk(t, a->type);
+	if (l == NULL || r == NULL) {
+		efreeblk(t, l);
+		efreeblk(t, r);
+		return ENOSPC;
+	}
 	d = l;
 	sz = 0;
 	sp = 0;
@@ -987,11 +990,11 @@ rotate(Tree *t, Path *p, Path *pp, int midx, Blk *a, Blk *b, int halfpiv)
 	pp->op = POrot;
 	setb(&pp->nl, t, l);
 	setb(&pp->nr, t, r);
-//	poperror();
+	return 0;
 }
 
-static void
-rotmerge(Tree *t, Path *p, Path *pp, int idx, Blk *a, Blk *b)
+int
+gefs_rotmerge(Tree *t, Path *p, Path *pp, int idx, Blk *a, Blk *b)
 {
 	int na, nb, ma, mb, imbalance;
 
@@ -1011,40 +1014,39 @@ rotmerge(Tree *t, Path *p, Path *pp, int idx, Blk *a, Blk *b)
 		imbalance *= -1;
 	/* works for leaf, because 0 always < Bufspc */
 	if(na + nb < (Pivspc - 4*Msgmax) && ma + mb < Bufspc)
-		merge(t, p, pp, idx, a, b);
+		return gefs_merge(t, p, pp, idx, a, b);
 	else if(imbalance > 4*Msgmax)
-		rotate(t, p, pp, idx, a, b, (na + nb)/2);
+		return gefs_rotate(t, p, pp, idx, a, b, (na + nb)/2);
+	return 0;
 }
 
-static void
-trybalance(Tree *t, Path *p, Path *pp, int idx)
+int
+gefs_trybalance(Tree *t, Path *p, Path *pp, int idx)
 {
 	Blk *l, *m, *r;
 	Kvp kl, kr;
-	int spc, fill;
+	int spc, fill, err;
 	Bptr bp;
 
 	if(p->idx == -1 || pp == nil || pp->nl == nil)
-		return;
+		return 0;
 	if(pp->op != POmod && pp->op != POmerge)
-		return;
+		return 0;
 
 	l = nil;
 	r = nil;
+	err = 0;
 	m = gefs_holdblk(pp->nl);
-//	if(waserror()){
-//		gefs_dropblk(m);
-//		gefs_dropblk(l);
-//		gefs_dropblk(r);
-//		nexterror();
-//	}
 	spc = (m->type == Tleaf) ? Leafspc : Pivspc;
 	if(idx-1 >= 0){
 		getval(p->b, idx-1, &kl);
 		bp = getptr(&kl, &fill);
 		if(fill + gefs_blkfill(m) < spc){
-			l = gefs_getblk(bp, 0);
-			rotmerge(t, p, pp, idx-1, l, m);
+			if((l = gefs_getblk(bp, 0)) == NULL){
+				err = EIO;
+				goto Done;
+			}
+			err = gefs_rotmerge(t, p, pp, idx-1, l, m);
 			goto Done;
 		}
 	}
@@ -1052,8 +1054,11 @@ trybalance(Tree *t, Path *p, Path *pp, int idx)
 		getval(p->b, idx+1, &kr);
 		bp = getptr(&kr, &fill);
 		if(fill + gefs_blkfill(m) < spc){
-			r = gefs_getblk(bp, 0);
-			rotmerge(t, p, pp, idx, m, r);
+			if((r = gefs_getblk(bp, 0)) == NULL) {
+				err = EIO;
+				goto Done;
+			}
+			err = gefs_rotmerge(t, p, pp, idx, m, r);
 			goto Done;
 		}
 	}
@@ -1061,11 +1066,11 @@ Done:
 	gefs_dropblk(m);
 	gefs_dropblk(l);
 	gefs_dropblk(r);
-//	poperror();
+	return err;
 }
 
 static Path*
-flush(Tree *t, Path *path, int npath)
+flush(Tree *t, Path *path, int npath, int *err)
 {
 
 	Path *up, *p, *pp, *rp;
@@ -1083,10 +1088,12 @@ flush(Tree *t, Path *path, int npath)
 	up = &path[npath - 2];
 	if(p->b->type == Tleaf){
 		if(!filledleaf(p->b, up->sz)){
-			updateleaf(t, p-1, p);
+			if((*err = gefs_updateleaf(t, p-1, p)) != 0)
+				return NULL;
 			rp = p;
 		}else{
-			splitleaf(t, up, p);
+			if((*err = gefs_splitleaf(t, up, p)) != 0)
+				return NULL;
 		}
 		p->midx = -1;
 		pp = p;
@@ -1103,7 +1110,8 @@ flush(Tree *t, Path *path, int npath)
 		 * want to do.
 		 */
 		if(!filledpiv(p->b, 2)){
-			trybalance(t, p, pp, p->idx);
+			if((*err = gefs_trybalance(t, p, pp, p->idx)) != 0)
+				return NULL;
 			/*
 			 * if we merged the root node, and the
 			 * buffer was empty, break out; if we
@@ -1127,10 +1135,12 @@ flush(Tree *t, Path *path, int npath)
 					goto Out;
 				}
 			}
-			updatepiv(t, up, p, pp);
+			if((*err = gefs_updatepiv(t, up, p, pp)) != 0)
+				return NULL;
 			rp = p;
 		}else{
-			splitpiv(t, up, p, pp);
+			if((*err = gefs_splitpiv(t, up, p, pp)) != 0)
+				return NULL;
 		}
 		pp = p;
 		up--;
@@ -1138,7 +1148,10 @@ flush(Tree *t, Path *path, int npath)
 	}
 	if(pp->nl != nil && pp->nr != nil){
 		rp = &path[0];
-		rp->nl = gefs_newblk(t, Tpivot);
+		if((rp->nl = gefs_newblk(t, Tpivot)) == NULL){
+			*err = ENOSPC;
+			return NULL;
+		}
 		rp->npull = pp->npull;
 		rp->pullsz = pp->pullsz;
 		copyup(rp->nl, pp, nil);
@@ -1149,7 +1162,7 @@ Out:
 }
 
 static void
-freepath(Tree *t, Path *path, int npath, int ok, size_t pathsz)
+gefs_freepath(Tree *t, Path *path, int npath, int ok, size_t pathsz)
 {
 	Path *p;
 
@@ -1208,8 +1221,8 @@ victim(Blk *b, Path *p)
 	}
 }
 
-static void
-fastupsert(Tree *t, Blk *b, Msg *msg, int nmsg)
+static int
+gefs_fastupsert(Tree *t, Blk *b, Msg *msg, int nmsg)
 {
 	int i, c, o, ri, lo, hi, mid, nbuf;
 	Msg cmp;
@@ -1217,7 +1230,7 @@ fastupsert(Tree *t, Blk *b, Msg *msg, int nmsg)
 	Blk *r;
 
 	if((r = gefs_dupblk(t, b)) == nil)
-		error("dup failed");
+		return ENOSPC;
 
 	nbuf = r->nbuf;
 	for(i = 0; i < nmsg; i++)
@@ -1262,13 +1275,14 @@ fastupsert(Tree *t, Blk *b, Msg *msg, int nmsg)
 	gefs_freeblk(t, b);
 	gefs_dropblk(b);
 	gefs_dropblk(r);
+	return 0;
 }
 	
 
 int
 gefs_btupsert(Tree *t, Msg *msg, int nmsg)
 {
-	int i, npath, npull, dh, sz, height, degen;
+	int i, npath, npull, dh, sz, height, degen, err;
 	size_t pathsz;
 	Path *path, *rp;
 	Blk *b, *rb;
@@ -1277,7 +1291,7 @@ gefs_btupsert(Tree *t, Msg *msg, int nmsg)
 
 	ASSERT_LOCKED(&fs->mutlk);
 	if(atomic_load_int(&fs->rdonly))
-		error(Erdonly);
+		return EROFS;
 	sz = 0;
 	gefs_stablesort(msg, nmsg);
 	for(i = 0; i < nmsg; i++){
@@ -1288,14 +1302,11 @@ gefs_btupsert(Tree *t, Msg *msg, int nmsg)
 	npull = 0;
 Again:
 	b = gefs_getroot(t, &height);
-//	if(waserror()){
-//		aincl(&fs->rdonly, 1);
-//		gefs_dropblk(b);
-//		nexterror();
-//	}
 	if(npull == 0 && b->type == Tpivot && b->nval > 1 && !filledbuf(b, nmsg, sz)){
-		fastupsert(t, b, msg, nmsg);
-//		poperror();
+		if((err = gefs_fastupsert(t, b, msg, nmsg)) != 0){
+			gefs_dropblk(b);
+			return err;
+		}
 		return 0;
 	}
 	/*
@@ -1304,13 +1315,7 @@ Again:
 	 * node in the path.
 	 */
 	pathsz = (height + 2) * sizeof(Path);
-	if((path = malloc(pathsz, M_TEMP, M_NOWAIT | M_ZERO)) == nil)
-		error("path failed");
-//	poperror();
-//	if(waserror()){
-//		freepath(t, path, height+2, 0);	/* npath not volatile */
-//		nexterror();
-//	}
+	path = malloc(pathsz, M_TEMP, M_WAITOK | M_ZERO);
 	degen = 0;
 	npath = 0;
 	path[npath].b = nil;
@@ -1341,7 +1346,11 @@ Again:
 	path[npath].pullsz = 0;
 	npath++;
 
-	rp = flush(t, path, npath);
+	if((rp = flush(t, path, npath, &err)) == NULL){
+		atomic_add_int_nv(&fs->rdonly, 1);
+		gefs_freepath(t, path, npath, 0, pathsz);
+		return err;
+	}
 	rb = rp->nl;
 
 	if(path[0].nl != nil)
@@ -1372,8 +1381,7 @@ Again:
 	rw_exit(&t->lk);
 
 	npull += rp->npull;
-	freepath(t, path, npath, 1, pathsz);
-//	poperror();
+	gefs_freepath(t, path, npath, 1, pathsz);
 
 	if(npull != nmsg || degen){
 		tracem("short pull");
@@ -1408,7 +1416,8 @@ btlookup(Tree *t, Key *k, Kvp *r, char *buf, int nbuf)
 	Bptr bp;
 	Msg m;
 
-	b = gefs_getroot(t, &h);
+	if((b = gefs_getroot(t, &h)) == NULL)
+		return EIO;
 	if((p = malloc(h * sizeof(Blk*), M_TEMP, M_NOWAIT | M_ZERO)) == nil){
 		gefs_dropblk(b);
 		return ENOMEM;
@@ -1478,7 +1487,8 @@ btenter(Tree *t, Scan *s)
 
 	if(s->donescan)
 		return 0;
-	b = gefs_getroot(t, &s->ht);
+	if((b = gefs_getroot(t, &s->ht)) == NULL)
+		return EIO;
 	if((s->path = malloc(s->ht * sizeof(Scanp), M_TEMP, M_NOWAIT | M_ZERO)) == nil){
 		gefs_dropblk(b);
 		return ENOMEM;

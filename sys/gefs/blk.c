@@ -27,7 +27,7 @@
 
 vlong	gefs_blkalloc_lk(Arena*, int);
 vlong	gefs_blkalloc(int, uint, int);
-void	gefs_blkdealloc_lk(Arena*, vlong);
+int	gefs_blkdealloc_lk(Arena*, vlong);
 Blk*	gefs_initblk(Blk*, vlong, vlong, int);
 int	gefs_readblk(Blk*, struct buf*, Bptr, int);
 
@@ -384,8 +384,8 @@ gefs_logappend(Arena *a, vlong off, vlong len, int op)
 	 */
 	if(lb->logsz >= Logspc - Logslop){
 		o = gefs_blkalloc_lk(a, 0);
-		if(o == -1) panic("no space");
-			//return ENOSPC;
+		if(o == -1)
+			return ENOSPC;
 		p = lb->data + lb->logsz;
 		PACK64(p, o|LogAlloc1);
 		lb->logsz += 8;
@@ -539,7 +539,7 @@ gefs_compresslog(Arena *a)
 	for(i = 0; i < nblks; i++){
 		blks[i] = gefs_blkalloc_lk(a, 1);
 		if(blks[i] == -1){
-			free(blks);
+			free(blks, M_TEMP, nblks*sizeof(vlong));
 			return ENOSPC;
 		}
 	}
@@ -582,15 +582,14 @@ gefs_compresslog(Arena *a)
 	/* May add blocks to new log */
 	for(; i < nblks; i++)
 		gefs_blkdealloc_lk(a, blks[i]);
-	free(blks, nblks*sizeof(vlong), M_TEMP);
+	free(blks, M_TEMP, nblks*sizeof(vlong));
 	return 0;
 }
 
 int
 gefs_logbarrier(Arena *a, vlong gen)
 {
-	gefs_logappend(a, gen<<8, 0, LogSync);
-	return 0;
+	return gefs_logappend(a, gen<<8, 0, LogSync);
 }
 
 /*
@@ -639,19 +638,22 @@ gefs_blkalloc_lk(Arena *a, int seq)
 	return b;
 }
 
-void
+int
 gefs_blkdealloc_lk(Arena *a, vlong ba)
 {
 	struct buf *b;
+	int err;
 
 	if(incore(fs->dev, ba/DEV_BSIZE) != NULL){
 		b = getblk(fs->dev, ba/DEV_BSIZE, Blksz, 0, INFSLP);
 		SET(b->b_flags, B_INVAL);
 		brelse(b);
 	}
-	gefs_logappend(a, ba, Blksz, LogFree);
+	if((err = gefs_logappend(a, ba, Blksz, LogFree)) != 0)
+		return err;
 	gefs_freerange(a->free, ba, Blksz);
 	a->used -= Blksz;
+	return 0;
 }
 
 vlong
@@ -670,13 +672,13 @@ Again:
 	 * that has space and is not in use, the
 	 * second waits until an arena is free.
 	 */
-//	if(tries == 2*fs->narena)
-//		return -1;
-//	tries++;
-//	if(tries < fs->narena){
-//		if(rw_enter(&a->lk, RW_WRITE | RW_NOSLEEP) == 0)
-//			goto Again;
-//	}else
+	if(tries == 2*fs->narena)
+		return -1;
+	tries++;
+	if(tries < fs->narena){
+		if(rw_enter(&a->lk, RW_WRITE | RW_NOSLEEP) != 0)
+			goto Again;
+	}else
 		rw_enter(&a->lk, RW_WRITE);
 	b = gefs_blkalloc_lk(a, seq);
 	if(b == -1){
@@ -684,8 +686,6 @@ Again:
 		goto Again;
 	}
 	if(gefs_logappend(a, b, Blksz, LogAlloc) != 0){
-		gefs_freerange(a->free, b, Blksz);
-		a->used -= Blksz;
 		rw_exit(&a->lk);
 		return -1;
 	}
@@ -740,7 +740,8 @@ gefs_newdblk(Tree *t, vlong hint, int seq)
 	vlong bp;
 	Blk *b;
 
-	bp = gefs_blkalloc(Tdat, hint, seq);
+	if((bp = gefs_blkalloc(Tdat, hint, seq)) == -1)
+		return NULL;
 	b = malloc(sizeof(Blk), M_TEMP, M_WAITOK|M_ZERO);
 	b->ref = 1;
 	b->b = getblk(fs->dev, bp/DEV_BSIZE, Blksz, 0, INFSLP);
@@ -755,7 +756,8 @@ gefs_newblk(Tree *t, int ty)
 	vlong bp;
 	Blk *b;
 
-	bp = gefs_blkalloc(ty, 0, 0);
+	if((bp = gefs_blkalloc(ty, 0, 0)) == -1)
+		return NULL;
 	b = malloc(sizeof(Blk), M_TEMP, M_WAITOK|M_ZERO);
 	b->ref = 1;
 	b->b = getblk(fs->dev, bp/DEV_BSIZE, Blksz, 0, INFSLP);
@@ -1020,7 +1022,10 @@ Again:
 			f = (Bfree*)p;
 			a = gefs_getarena(f->bp.addr);
 			rw_enter(&a->lk, RW_WRITE);
-			gefs_blkdealloc_lk(a, f->bp.addr);
+			if(gefs_blkdealloc_lk(a, f->bp.addr) != 0) {
+				printf("dealloc failed\n");
+				atomic_add_int_nv(&fs->rdonly, 1);
+			}
 			rw_exit(&a->lk);
 			free(f, M_TEMP, sizeof(Bfree));
 			break;
@@ -1031,7 +1036,10 @@ Again:
 			gefs_setflag(b, Bfreed, Bdirty|Blimbo);
 			gefs_dropblk(b);
 			rw_enter(&a->lk, RW_WRITE);
-			gefs_blkdealloc_lk(a, ba);
+			if (gefs_blkdealloc_lk(a, ba) != 0) {
+				printf("dealloc failed\n");
+				atomic_add_int_nv(&fs->rdonly, 1);
+			}
 			rw_exit(&a->lk);
 			break;
 		case DFdlist:
