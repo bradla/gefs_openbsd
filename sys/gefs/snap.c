@@ -11,26 +11,28 @@
 #include "dat.h"
 #include "fns.h"
 
-static void
-dlflush(Dlist *dl)
+int
+gefs_dlflush(Dlist *dl)
 {
 	char kvbuf[512];
 	Msg m;
 
 	if(!dl->dirty)
-		return;
+		return 0;
 	traceb("dlflush", dl->ins->bp);
 	if(dl->tl.addr == dl->hd.addr)
 		dl->tl = dl->hd;
+// we rely on buffer cache, since we can't hold ins
 //	gefs_enqueue(dl->ins);
-//	dropblk(dl->ins);
+//	gefs_dropblk(dl->ins);
 	dl->dirty = 0;
 	/* special case: the snap dlist has gen -1, skip it */
 	if(dl->gen != -1){
 		m.op = Oinsert;
 		dlist2kv(dl, &m.p, kvbuf, sizeof(kvbuf));
-		gefs_btupsert(&fs->snap, &m, 1);
+		return gefs_btupsert(&fs->snap, &m, 1);
 	}
+	return 0;
 }
 
 static void
@@ -42,24 +44,24 @@ dlcachedel(Dlist *dl, int hdel)
 	h = gefs_ihash(dl->gen) ^ gefs_ihash(dl->bgen);
 	if(hdel){
 		p = &fs->dlcache[h % fs->dlcmax];
-		for(d = *p; d != nil; d = d->chain){
+		for(d = *p; d != NULL; d = d->chain){
 			if(d->gen == dl->gen && d->bgen == dl->bgen)
 				break;
 			p = &d->chain;
 		}
-		if(d != nil)
+		if(d != NULL)
 			*p  = d->chain;
 	}
 	if(dl == fs->dlhead)
 		fs->dlhead = dl->cnext;
 	if(dl == fs->dltail)
 		fs->dltail = dl->cprev;
-	if(dl->cnext != nil)
+	if(dl->cnext != NULL)
 		dl->cnext->cprev = dl->cprev;
-	if(dl->cprev != nil)
+	if(dl->cprev != NULL)
 		dl->cprev->cnext = dl->cnext;
-	dl->cnext = nil;
-	dl->cprev = nil;
+	dl->cnext = NULL;
+	dl->cprev = NULL;
 }
 
 static Dlist*
@@ -69,10 +71,10 @@ dlcacheget(vlong gen, vlong bgen)
 	uint h;
 
 	h = gefs_ihash(gen) ^ gefs_ihash(bgen);
-	for(dl = fs->dlcache[h % fs->dlcmax]; dl != nil; dl = dl->chain)
+	for(dl = fs->dlcache[h % fs->dlcmax]; dl != NULL; dl = dl->chain)
 		if(dl->gen == gen && dl->bgen == bgen)
 			break;
-	if(dl != nil)
+	if(dl != NULL)
 		dlcachedel(dl, 0);
 	return dl;
 }
@@ -88,7 +90,7 @@ getdl(vlong gen, vlong bgen)
 	Kvp kv;
 	Key k;
 
-	if((dl = dlcacheget(gen, bgen)) != nil)
+	if((dl = dlcacheget(gen, bgen)) != NULL)
 		return dl;
 	dl = emalloc(sizeof(Dlist), 1);
 	fs->dlcount++;
@@ -110,13 +112,12 @@ getdl(vlong gen, vlong bgen)
 	dl->hd = Zb;
 	dl->tl = Zb;
 	dl->dirty = 0;
-//	dl->ins = nil;
+//	dl->ins = NULL;
 
 	m.op = Oinsert;
 	dlist2kv(dl, &m.p, kvbuf, sizeof(kvbuf));
 	gefs_btupsert(&fs->snap, &m, 1);
 Found:
-//	poperror();
 	h = gefs_ihash(gen) ^ gefs_ihash(bgen);
 	p = &fs->dlcache[h % fs->dlcmax];
 	dl->chain = *p;
@@ -124,29 +125,33 @@ Found:
 	return dl;
 }
 
-void
-putdl(Dlist *dl)
+int
+gefs_putdl(Dlist *dl)
 {
 	Dlist *dt;
 
 	if(dl->gen == -1)
-		return;
+		return 0;
 	dlcachedel(dl, 0);
-	while(fs->dlcount >= fs->dlcmax && (dt = fs->dltail) != nil){
+	while(fs->dlcount >= fs->dlcmax && (dt = fs->dltail) != NULL){
 		fs->dlcount--;
 		dlcachedel(dt, 1);
-		dlflush(dt);
+		if (gefs_dlflush(dt) != 0) {
+			panic("dlflush");
+			return EIO;
+		}
 		assert(!dt->dirty);
 		free(dt, M_TEMP, sizeof(Dlist));
 	}
 
-	dl->cprev = nil;
+	dl->cprev = NULL;
 	dl->cnext = fs->dlhead;
-	if(fs->dltail == nil)
+	if(fs->dltail == NULL)
 		fs->dltail = dl;
-	if(fs->dlhead != nil)
+	if(fs->dlhead != NULL)
 		fs->dlhead->cprev = dl;
 	fs->dlhead = dl;
+	return 0;
 }
 
 void
@@ -168,7 +173,7 @@ gefs_freedl(Dlist *dl)
 			qe.bp.addr = UNPACK64(p);
 			qe.bp.hash = -1;
 			qe.bp.gen = -1;
-			qe.b = nil;
+			qe.b = NULL;
 //			a = getarena(qe.bp.addr);
 //			qput(a->sync, qe);
 			traceb("dlclear", qe.bp);
@@ -177,7 +182,7 @@ gefs_freedl(Dlist *dl)
 		bp = b->logp;
 		qe.op = Qfree;
 		qe.bp = b->bp;
-		qe.b = nil;
+		qe.b = NULL;
 //		a = getarena(qe.bp.addr);
 //		qput(a->sync, qe);
 		traceb("dlfreeb", qe.bp);
@@ -224,64 +229,65 @@ gefs_splicedl(Dlist *d, Dlist *m)
 	}
 }
 
-static void
+int
 gefs_mergedl(vlong merge, vlong gen, vlong bgen)
 {
-	char *buf_;
 	Dlist *d, *m;
 	Msg msg[2];
+	char *buf;
+	int err;
 
-	buf_ = malloc(2*Kvmax, M_TEMP, M_WAITOK|M_ZERO);
+	buf = malloc(2*Kvmax, M_TEMP, M_WAITOK|M_ZERO);
 	d = getdl(merge, bgen);
 	m = getdl(gen, bgen);
 	gefs_splicedl(d, m);
 	msg[0].op = Odelete;
-	dlist2kv(m, &msg[0].p, buf_, Kvmax);
+	dlist2kv(m, &msg[0].p, buf, Kvmax);
 	msg[1].op = Oinsert;
-	dlist2kv(d, &msg[1].p, buf_+Kvmax, Kvmax);
-//	if(waserror()){
-//		putdl(m);
-//		putdl(d);
-//		nexterror();
-//	}
-	gefs_btupsert(&fs->snap, msg, 2);
-	free(buf_, M_TEMP, 2*Kvmax);
-//	poperror();
-	putdl(m);
-	putdl(d);
+	dlist2kv(d, &msg[1].p, buf+Kvmax, Kvmax);
+	err = gefs_btupsert(&fs->snap, msg, 2);
+	free(buf, M_TEMP, 2*Kvmax);
+	if (gefs_putdl(m) != 0)
+		panic("putdl");
+	if (gefs_putdl(d) != 0)
+		panic("putdl");
+	return err;
 }
 
 /*
  * Reclaims a deadlist after the next superblock
  * commit.
  */
-static void
+int
 gefs_deferdl(vlong gen, vlong bgen)
 {
-	char *buf_;
+	char *buf;
+	int err;
 	Dlist *d;
 	Msg m;
 
-	buf_ = malloc(Kvmax, M_TEMP, M_WAITOK|M_ZERO);
+	buf = malloc(Kvmax, M_TEMP, M_WAITOK|M_ZERO);
 	d = getdl(gen, bgen);
 	m.op = Odelete;
-	dlist2kv(d, &m.p, buf_, Kvmax);
-	gefs_btupsert(&fs->snap, &m, 1);
-	free(buf_, M_TEMP, Kvmax);
+	dlist2kv(d, &m.p, buf, Kvmax);
+	err = gefs_btupsert(&fs->snap, &m, 1);
+	free(buf, M_TEMP, Kvmax);
 	assert(!d->dirty);
 	dlcachedel(d, 1);
 	fs->dlcount--;
 	gefs_splicedl(&fs->snapdl, d);
 	free(d, M_TEMP, sizeof(Dlist));
+	return err;
 }
 
 
-static void
-reclaimblocks(vlong gen, vlong succ, vlong prev)
+int
+gefs_reclaimblocks(vlong gen, vlong succ, vlong prev)
 {
 	char pfx[9];
 	Dlist dl;
 	Scan s;
+	int err;
 
 	pfx[0] = Kdlist;
 	PACK64(pfx+1, gen);
@@ -291,17 +297,16 @@ reclaimblocks(vlong gen, vlong succ, vlong prev)
 		if(!btnext(&s, &s.kv))
 			break;
 		kv2dlist(&s.kv, &dl);
-//		if(waserror()){
-//			btexit(&s);
-//			nexterror();
-//		}
-		if(succ != -1 && dl.bgen <= prev)
-			gefs_mergedl(succ, dl.gen, dl.bgen);
-		else if(dl.bgen <= prev)
-			gefs_mergedl(prev, dl.gen, dl.bgen);
-		else
-			gefs_deferdl(dl.gen, dl.bgen);
-//		poperror();
+		if(succ != -1 && dl.bgen <= prev) {
+			if((err = gefs_mergedl(succ, dl.gen, dl.bgen)) != 0)
+				goto error;
+		} else if(dl.bgen <= prev) {
+			if ((err = gefs_mergedl(prev, dl.gen, dl.bgen)) != 0)
+				goto error;
+		} else {
+			if ((err = gefs_deferdl(dl.gen, dl.bgen)) != 0)
+				goto error;
+		}
 	}
 	btexit(&s);
 	if(succ != -1){
@@ -315,15 +320,15 @@ reclaimblocks(vlong gen, vlong succ, vlong prev)
 			kv2dlist(&s.kv, &dl);
 			if(dl.bgen <= prev)
 				continue;
-//			if(waserror()){
-//				btexit(&s);
-//				nexterror();
-//			}
-			gefs_deferdl(dl.gen, dl.bgen);
-//			poperror();
+			if (gefs_deferdl(dl.gen, dl.bgen) != 0)
+				goto error;
 		}
 		btexit(&s);
 	}
+	return 0;
+error:
+	btexit(&s);
+	return err;
 }
 
 /*
@@ -333,25 +338,25 @@ reclaimblocks(vlong gen, vlong succ, vlong prev)
  *
  * If it has one successor and no label, then
  * it will be merged with that successor.
- * Returns 1 if we need to sweep the tree
  *
  * Must be called with mntlock held for r
  */
 int
-gefs_delsnap(Tree *t, vlong succ, char *name)
+gefs_delsnap(Tree *t, vlong succ, char *name, int *dosweep)
 {
-	char *p, *e, *buf_;
-	int nm, del;
+	char *p, *e, *buf;
+	int nm, del, err;
 	Mount *mnt;
 	Tree *r;
 	Msg m[4];
 
+	*dosweep = 0;
 	nm = 0;
 	del = 0;
-	buf_ = malloc(4*Kvmax, M_TEMP, M_WAITOK|M_ZERO);
-	p = buf_;
-	e = buf_ + 4*Kvmax;
-	if(name != nil){
+	buf = malloc(4*Kvmax, M_TEMP, M_WAITOK|M_ZERO);
+	p = buf;
+	e = buf + 4*Kvmax;
+	if(name != NULL){
 		if(strcmp(name, "dump") == 0
 		|| strcmp(name, "empty") == 0
 		|| strcmp(name, "adm") == 0)
@@ -361,7 +366,7 @@ gefs_delsnap(Tree *t, vlong succ, char *name)
 		m[nm].p.k.k = p;
 		p = packlbl(p, e - p, name);
 		m[nm].p.k.nk = p - m[nm].p.k.k;
-		m[nm].p.v.v = nil;
+		m[nm].p.v.v = NULL;
 		m[nm].p.v.nv = 0;
 		t->nlbl--;
 		nm++;
@@ -388,22 +393,25 @@ gefs_delsnap(Tree *t, vlong succ, char *name)
 		m[nm].p.k.k = p;
 		p = packsnap(p, e - p, t->gen);
 		m[nm].p.k.nk = p - m[nm].p.k.k;
-		m[nm].p.v.v = nil;
+		m[nm].p.v.v = NULL;
 		m[nm].p.v.nv = 0;
 		nm++;
 	}else{
-		assert(name != nil);
+		assert(name != NULL);
 		m[nm].op = Orelink;
 		p = retag2kv(t->gen, t->succ, -1, 0, &m[nm].p, p, e - p);
 		nm++;
 	}
 	assert(nm <= nelem(m));
 	gefs_dlsync();
-	gefs_btupsert(&fs->snap, m, nm);
-	free(buf_, M_TEMP, 4*Kvmax);
+	err = gefs_btupsert(&fs->snap, m, nm);
+	free(buf, M_TEMP, 4*Kvmax);
+	if(err != 0)
+		return err;
 	if(del){
-		reclaimblocks(t->gen, succ, t->pred);
-		for(mnt = agetp(&fs->mounts); mnt != nil; mnt = mnt->next){
+		if ((err = gefs_reclaimblocks(t->gen, succ, t->pred)) != 0)
+			return err;
+		for(mnt = agetp(&fs->mounts); mnt != NULL; mnt = mnt->next){
 			r = agetp(&mnt->root);
 			if(r->gen == t->succ)
 				r->pred = t->pred;
@@ -411,7 +419,8 @@ gefs_delsnap(Tree *t, vlong succ, char *name)
 				r->succ = succ;
 		}
 	}
-	return del && succ == -1;
+	*dosweep = del && succ == -1;
+	return 0;
 }
 
 /*
@@ -492,7 +501,7 @@ gefs_updatesnap(Tree *o, char *lbl, int flg)
 	char buf[4][Keymax]; // FIXME: size
 	Msg m[4];
 	Tree *t;
-	int i;
+	int i, sweep;
 
 	if(!o->dirty)
 		return o;
@@ -539,16 +548,17 @@ gefs_updatesnap(Tree *o, char *lbl, int flg)
 	o->dirty = 0;
 
 	/* this was the last ref to the snap */
-	if(o->nlbl == 0 && o->nref == 0)
-		gefs_delsnap(o, t->gen, nil);
+	if (o->nlbl == 0 && o->nref == 0) {
+		gefs_delsnap(o, t->gen, NULL, &sweep);
+		assert(sweep == 0);
+	}
 	gefs_limbo(DFclose, &o->limbo);
-//	poperror();
 	return t;
 }
 
 
 Tree*
-opentree(vlong gen)
+gefs_opentree(vlong gen)
 {
 	char *p, buf[Kvmax]; // FIXME: size
 	Mount *mnt;
@@ -556,7 +566,7 @@ opentree(vlong gen)
 	Kvp kv;
 	Key k;
 
-	for(mnt = agetp(&fs->mounts); mnt != nil; mnt = mnt->next){
+	for(mnt = agetp(&fs->mounts); mnt != NULL; mnt = mnt->next){
 		t = agetp(&mnt->root);
 		if(t->gen == gen){
 			atomic_add_int_nv(&t->memref, 1);
@@ -565,19 +575,16 @@ opentree(vlong gen)
 	}
 
 	t = malloc(sizeof(Tree), M_TEMP, M_WAITOK|M_ZERO);
-//	if(waserror()){
-//		free(t);
-//		nexterror();
-//	}
 	p = packsnap(buf, sizeof(buf), gen);
 	k.k = buf;
 	k.nk = p - buf;
-	if(btlookup(&fs->snap, &k, &kv, buf, sizeof(buf)) != 0)
-		panic("missing tree");
+	if(btlookup(&fs->snap, &k, &kv, buf, sizeof(buf)) != 0) {
+		free(t, M_TEMP, sizeof(Tree));
+		return NULL;
+	}
 	unpacktree(t, kv.v.v, kv.v.nv);
 	atomic_swap_uint(&t->memref, 1);
 	t->memgen = fs->nextgen++;
-//	poperror();
 	return t;
 }
 
@@ -593,24 +600,24 @@ gefs_opensnap(char *label, int *flg)
 	Key k;
 
 	/* Klabel{"name"} => Ksnap{id} */
-	if((p = packlbl(buf, sizeof(buf), label)) == nil)
-		return nil;
+	if((p = packlbl(buf, sizeof(buf), label)) == NULL)
+		return NULL;
 	k.k = buf;
 	k.nk = p - buf;
 	if(btlookup(&fs->snap, &k, &kv, buf, sizeof(buf)) != 0)
-		return nil;
+		return NULL;
 	assert(kv.v.nv == 1+8+4);
 	gen = UNPACK64(kv.v.v + 1);
-	if(flg != nil)
+	if(flg != NULL)
 		*flg = UNPACK32(kv.v.v + 1+8);
 
-	return opentree(gen);
+	return gefs_opentree(gen);
 }
 
 void
 gefs_closesnap(Tree *t)
 {
-	if(t == nil)
+	if(t == NULL)
 		return;
 	if(atomic_dec_int_nv(&t->memref) != 0)
 		return;
@@ -623,10 +630,12 @@ gefs_dlsync(void)
 	Dlist *dl, *n;
 
 	tracem("dlsync");
-	dlflush(&fs->snapdl);
-	for(dl = fs->dlhead; dl != nil; dl = n){
+	if (gefs_dlflush(&fs->snapdl) != 0)
+		panic("dlflush");
+	for(dl = fs->dlhead; dl != NULL; dl = n){
 		n = dl->cnext;
-		dlflush(dl);
+		if (gefs_dlflush(dl) != 0)
+			panic("dlflush");
 	}
 }
 
@@ -638,7 +647,7 @@ gefs_dlsync(void)
  * t must be an active snapshot with
  * no successors.
  */
-void
+int
 gefs_killblk(Tree *t, Bptr bp)
 {
 	Blk *b;
@@ -655,11 +664,7 @@ gefs_killblk(Tree *t, Bptr bp)
 	else if(bp.gen > t->base)
 		dl = getdl(t->memgen, bp.gen);
 	else
-		return;
-//	if(waserror()){
-//		putdl(dl);
-//		nexterror();
-//	}
+		return 0;
 	if(!dl->dirty || Logspc - dl->logsz < Logslop){
 		b = gefs_newblk(&fs->snap, Tdlist);
 		if(dl->tl.addr == -1)
@@ -670,16 +675,21 @@ gefs_killblk(Tree *t, Bptr bp)
 		dl->logsz = 0;	
 //		gefs_cacheins(b);
 	}else{
-		b = gefs_getblk(dl->hd, 0);
+		if ((b = gefs_getblk(dl->hd, 0)) == NULL){
+			if (gefs_putdl(dl) != 0)
+				panic("putdl");
+			return EIO;
+		}
 	}
 	
 	p = b->data + dl->logsz;
 	dl->logsz += 8;
 	gefs_setflag(b, Bdirty, 0);
 	PACK64(p, bp.addr);
-//	poperror();
 	/* hack: we want to cache it, so finalize and toss it in the queue */
 	gefs_finalize(b);
 	gefs_dropblk(b);
-	putdl(dl);
+	if(gefs_putdl(dl) != 0)
+		panic("putdl");
+	return 0;
 }

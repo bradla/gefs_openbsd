@@ -67,7 +67,7 @@ gefs_syncfs(void)
 //	}
 	tracem("packb");
 
-	for(mnt = agetp(&fs->mounts); mnt != nil; mnt = mnt->next){
+	for(mnt = agetp(&fs->mounts); mnt != NULL; mnt = mnt->next){
 		r = agetp(&mnt->root);
 		r = gefs_updatesnap(r, mnt->name, mnt->flag);
 		atomic_swap_ptr(&mnt->root, r);
@@ -182,7 +182,7 @@ gefs_syncfs(void)
 void
 gefs_freeamsg(Amsg *a)
 {
-	if(a == nil)
+	if(a == NULL)
 		return;
 	switch(a->op){
 	case AOrclose:
@@ -197,17 +197,18 @@ gefs_freeamsg(Amsg *a)
 /*
  * Adds or removes a labelled snapshot; if the tree
  * needs to be cleaned up outside of the epoch, it
- * is returned, otherwise snapfs returns nil.
+ * is returned, otherwise snapfs returns NULL.
  */
 Tree*
 gefs_snapfs(Amsg *a)
 {
 	Tree *t, *s, *r;
 	Mount *mnt;
+	int err, sweep;
 
-	t = nil;
-	r = nil;
-	for(mnt = agetp(&fs->mounts); mnt != nil; mnt = mnt->next){
+	t = NULL;
+	r = NULL;
+	for(mnt = agetp(&fs->mounts); mnt != NULL; mnt = mnt->next){
 		if(strcmp(a->old, mnt->name) != 0)
 			continue;
 		t = agetp(&mnt->root);
@@ -218,21 +219,25 @@ gefs_snapfs(Amsg *a)
 		atomic_add_int_nv(&t->memref, 1);
 		break;
 	}
-	if(t == nil && (t = gefs_opensnap(a->old, nil)) == nil)
+	if(t == NULL && (t = gefs_opensnap(a->old, NULL)) == NULL)
 		error(Eexist);
 //	if(waserror()){
 //		closesnap(t);
 //		nexterror();
 //	}
 	if(a->delete){
-		if(mnt != nil)
+		if(mnt != NULL)
 			return NULL;
-		if(gefs_delsnap(t, t->succ, a->old))
+		if((err = gefs_delsnap(t, t->succ, a->old, &sweep)) != 0) {
+			gefs_closesnap(t);
+			return NULL;
+		}
+		if (sweep)
 			r = t;
 		else
 			gefs_closesnap(t);
 	}else{
-		if((s = gefs_opensnap(a->new, nil)) != nil){
+		if((s = gefs_opensnap(a->new, NULL)) != NULL){
 			gefs_closesnap(s);
 			return NULL;
 		}
@@ -299,12 +304,12 @@ gefs_sweeptree(Tree *t)
 	btexit(&s);
 	gefs_freetree(t->bp, gen);
 
-	if(gen != -1 && (t = opentree(gen)) != nil){
+	if(gen != -1 && (t = gefs_opentree(gen)) != NULL){
 		if(t->nlbl == 0 && t->nref == 0)
 			return t;
 		gefs_closesnap(t);
 	}
-	return nil;
+	return NULL;
 }
 
 void
@@ -317,7 +322,7 @@ gefs_setconf(int op, char *snap, char *key, char *val)
 	Msg m;
 	Kvp x;
 
-	mnt = nil;
+	mnt = NULL;
 	t = &fs->snap;
 	if(waserror()){
 		fprint(2, "error setting config: %s\n", errmsg());
@@ -347,7 +352,7 @@ gefs_setconf(int op, char *snap, char *key, char *val)
 		fprint(2, "error setting config: %s\n", errmsg());
 	rw_exit(&fs->mutlk);
 	sync();
-	if(mnt != nil)
+	if(mnt != NULL)
 		clunkmount(mnt);
 	poperror();
 #endif
@@ -360,7 +365,7 @@ gefs_sweep(void *p)
 	Msg mb[Kvmax/Offksz];
 	Bptr bp, nb, *oldhd;
 	Tree *t, *n;
-	int i, nm, ok;
+	int i, nm, ok, err;
 	vlong off;
 	Arena *a;
 	Amsg *am;
@@ -371,7 +376,7 @@ gefs_sweep(void *p)
 	while(1){
 		am = gefs_chrecv(fs->admchan);
 //		if(waserror()){
-//			if(am->m != nil)
+//			if(am->m != NULL)
 //				rerror(am->m, errmsg());
 //			continue;
 //		}
@@ -475,21 +480,23 @@ Syncout:
 //				rw_exit(&fs->mutlk);
 //				nexterror();
 //			}
-			t = gefs_snapfs(am);
+			if ((t = gefs_snapfs(am)) == NULL)
+				panic("FIXME snap");
 			rw_exit(&fs->mutlk);
 //			poperror();
 
-			while(t != nil){
+			while(t != NULL){
 				gefs_syncfs();	/* t leaked on error() */
 				n = gefs_sweeptree(t);
 				gefs_closesnap(t);
-				if(n == nil)
+				if(n == NULL)
 					break;
 				t = n;
 				ok = 0;
 				if(n->nref == 0 && n->nlbl == 0){
 					rw_enter(&fs->mutlk, RW_WRITE);
-					ok = gefs_delsnap(n, n->succ, nil);
+					if((err = gefs_delsnap(n, n->succ, NULL, &ok)) != 0)
+						panic("FIXME snap");
 					rw_exit(&fs->mutlk);
 				}
 				if(!ok){
@@ -548,7 +555,7 @@ Syncout:
 				mb[nm].p.k.k[0] = Kdat;
 				PACK64(mb[nm].p.k.k+1, am->qpath);
 				PACK64(mb[nm].p.k.k+9, off);
-				mb[nm].p.v.v = nil;
+				mb[nm].p.v.v = NULL;
 				mb[nm].p.v.nv = 0;
 				if(++nm >= nelem(mb) || off + Blksz >= am->end){
 					rw_enter(&fs->mutlk, RW_WRITE);
@@ -563,7 +570,7 @@ Syncout:
 					nm = 0;
 				}
 			}
-			if(am->dent != nil){
+			if(am->dent != NULL){
 				rw_enter(&fs->mutlk, RW_WRITE);
 				am->dent->trunc--;
 				wakeup(&am->dent->truncrz);
@@ -574,7 +581,7 @@ Syncout:
 		}
 Next:
 //		poperror();
-//		if(am->m != nil){
+//		if(am->m != NULL){
 //			switch(am->m->type){
 //			case Twstat:
 //				r.type = Rwstat;
@@ -601,7 +608,7 @@ gefs_snapmsg(char *old, char *new)
 	am = malloc(sizeof(Amsg), M_TEMP, M_WAITOK|M_ZERO);
 	am->op = AOsnap;
 	strlcpy(am->old, old, sizeof(am->old));
-	if(new == nil)
+	if(new == NULL)
 		am->delete = 1;
 	else
 		strlcpy(am->new, new, sizeof(am->new));
@@ -619,7 +626,7 @@ gefs_timedsnap(char *name, Cron *c, struct timespec *now)
 		return;
 
 	if(c->cnt > 0 && c->lbl[c->i][0] != 0)
-		gefs_snapmsg(c->lbl[c->i], nil);
+		gefs_snapmsg(c->lbl[c->i], NULL);
 	p = c->lbl[c->i];
 	e = p + sizeof(c->lbl[c->i]);
 	c->i = (c->cnt > 0) ? (c->i+1) % c->cnt : 0;
@@ -652,7 +659,7 @@ gefs_runtasks(void *p)
 		am->op = AOsync;
 		gefs_chsend(fs->admchan, am);
 
-		for(mnt = agetp(&fs->mounts); mnt != nil; mnt = mnt->next){
+		for(mnt = agetp(&fs->mounts); mnt != NULL; mnt = mnt->next){
 			if(!(mnt->flag & Lmut))
 				continue;
 			for(i = 0; i < nelem(mnt->cron); i++)
