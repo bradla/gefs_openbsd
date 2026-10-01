@@ -362,7 +362,6 @@ enum {
 	AOsync,
 	AOhalt,
 	AOclear,
-	AOrclose,
 	AOsetcfg,
 	AOclrcfg,
 };
@@ -462,7 +461,7 @@ struct Amsg {
 			char	key[32];
 			char	val[128];
 		};
-		struct {	/* AOclear, AOrclose */
+		struct {	/* AOclear */
 			Mount	*mnt;
 			Dent	*dent;
 			vlong	qpath;

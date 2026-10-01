@@ -185,7 +185,6 @@ gefs_freeamsg(Amsg *a)
 	if(a == NULL)
 		return;
 	switch(a->op){
-	case AOrclose:
 	case AOclear:
 		gefs_clunkdent(a->mnt, a->dent);
 		gefs_clunkmount(a->mnt);
@@ -363,15 +362,18 @@ gefs_sweep(void *p)
 	Amsg *am;
 	Blk *b;
 
+	err = 0;
 	buf = malloc(Kvmax, M_TEMP, M_WAITOK|M_ZERO);
 	oldhd = malloc(fs->narena*sizeof(Bptr), M_TEMP, M_WAITOK|M_ZERO);
 	while(1){
 		am = gefs_chrecv(fs->admchan);
 		if(0){
 Recover:
+			err = 0;
 // XXX: do we have deferred ops? how do we signal failure?
 //			if(am->m != NULL)
 //				rerror(am->m, errmsg());
+			gefs_freeamsg(am);
 			continue;
 		}
 		switch(am->op){
@@ -388,11 +390,8 @@ Recover:
 				for(i = 0; i < 3; i++)
 					while(!gefs_epochclean())
 						/* nothing */;
-//				if(waserror()){
-//					fprint(2, "halt failed: %s\n", errmsg());
-//					break;
-//				}
-				gefs_syncfs();
+				if (gefs_syncfs() != 0)
+					panic("halt");
 			}
 			printf("gefs: ending\n");
 			rw_enter(&fs->quitlk, RW_WRITE);
@@ -403,11 +402,6 @@ Recover:
 			break;
 		case AOsync:
 			tracem("syncreq");
-//			if(waserror()){
-//				fprint(2, "sync error: %s\n", errmsg());
-//				atomic_add_int_nv(&fs->rdonly, 1);
-//				nexterror();
-//			}
 			if(!fs->snap.dirty || atomic_load_int(&fs->rdonly))
 				goto Syncout;
 			for(i = 0; i < fs->narena; i++){
@@ -423,44 +417,47 @@ Recover:
 				if(a->nlog >= 2*a->lastlogsz){
 					oldhd[i] = a->loghd;
 //					epochstart(id);
-//					if(waserror()){
-//						epochend(id);
-//						rw_exit(a);
-//						nexterror();
-//					}
-					gefs_compresslog(a);
+					err = gefs_compresslog(a);
 //					gefs_epochend(id);
-//					poperror();
+					if (err != 0) {
+						printf("sync error: %d\n", err);
+						atomic_add_int_nv(&fs->rdonly, 1);
+						rw_exit(&a->lk);
+						goto Syncout;
+					}
 				}
 				rw_exit(&a->lk);
 				gefs_epochclean();
 			}
 
-			gefs_syncfs();	/* oldhd blocks leaked on error() */
+			if ((err = gefs_syncfs()) != 0) {	/* oldhd blocks leaked on error() */
+				atomic_add_int_nv(&fs->rdonly, 1);
+				printf("sync error: %d\n", err);
+				goto Syncout;
+			}
 
 			for(i = 0; i < fs->narena; i++){
 				for(bp = oldhd[i]; bp.addr != -1; bp = nb){
 					rw_enter(&fs->mutlk, RW_WRITE);
-//					if(waserror()){
-//						rw_exit(&fs->mutlk);
-//						nexterror();
-//					}
-					b = gefs_getblk(bp, 0);
+					if ((b = gefs_getblk(bp, 0)) == NULL) {
+						rw_exit(&fs->mutlk);
+						err = EIO;
+						goto Syncout;
+					}
 					nb = b->logp;
 					gefs_freeblk(nil, b);
 					gefs_dropblk(b);
 					rw_exit(&fs->mutlk);
-//					poperror();
 					gefs_epochclean();
 				}
 			}
 Syncout:
 			rw_enter(&fs->synclk, RW_WRITE);
-			fs->syncrz = 0;
+			fs->syncrz = err;
 			wakeup(&fs->syncrz);
 			rw_exit(&fs->synclk);
-
-//			poperror();
+			if(err != 0)
+				goto Recover;
 			break;
 
 		case AOsnap:
@@ -470,20 +467,19 @@ Syncout:
 				goto Next;
 			}
 			rw_enter(&fs->mutlk, RW_WRITE);
-//			if(waserror()){
-//				rw_exit(&fs->mutlk);
-//				nexterror();
-//			}
 			t = gefs_snapfs(am, &err);
-			if (err != 0) {
+			if (err != 0 && err != EEXIST) {
+				atomic_add_int_nv(&fs->rdonly, 1);
 				rw_exit(&fs->mutlk);
 				goto Recover;
 			}
 			rw_exit(&fs->mutlk);
-//			poperror();
 
 			while(t != NULL){
-				gefs_syncfs();	/* t leaked on error() */
+				if ((err = gefs_syncfs()) != 0) {
+					atomic_add_int_nv(&fs->rdonly, 1);
+					goto Recover;	/* t leaked on error() */
+				}
 				n = gefs_sweeptree(t);
 				gefs_closesnap(t);
 				if(n == NULL)
@@ -503,46 +499,12 @@ Syncout:
 			}
 			break;
 
-		case AOrclose:
-			if(atomic_load_int(&fs->rdonly)){
-				printf("rclose on read only fs");
-				goto Next;
-			}
-			nm = 0;
-			mb[nm].op = Odelete;
-			mb[nm].p.k.k = am->dent->k.k;
-			mb[nm].p.k.nk = am->dent->k.nk;
-			mb[nm].p.v.nv = 0;
-			nm++;
-			if(am->dent->d.qid.type & GEFS_QTDIR){
-				packsuper(buf, Kvmax, am->qpath);
-				mb[nm].op = Oclobber;
-				mb[nm].p.k.k = buf;
-				mb[nm].p.k.nk = Upksz;
-				mb[nm].p.v.nv = 0;
-				nm++;
-			}
-			rw_enter(&fs->mutlk, RW_WRITE);
-//			if(waserror()){
-//				rw_exit(&fs->mutlk);
-//				fprint(2, "%s", errmsg());
-//				goto Next;
-//			}
-			gefs_upsert(am->mnt, mb, nm);
-			rw_exit(&fs->mutlk);
-//			poperror();
-			/* fallthrough */
 		case AOclear:
 			if(atomic_load_int(&fs->rdonly)){
 				printf("clear on read only fs\n");
 				goto Next;
 			}
 			tracem("bgclear");
-//			if(waserror()){
-//				fprint(2, "clear file %llx: %s\n", am->qpath, errmsg());
-//				atomic_add_int_nv(&fs->rdonly, 1);
-//				break;
-//			}
 			fs->snap.dirty = 1;
 			nm = 0;
 			for(off = am->off; off < am->end; off += Blksz){
@@ -556,15 +518,15 @@ Syncout:
 				mb[nm].p.v.nv = 0;
 				if(++nm >= nelem(mb) || off + Blksz >= am->end){
 					rw_enter(&fs->mutlk, RW_WRITE);
-//					if(waserror()){
-//						rw_exit(&fs->mutlk);
-//						nexterror();
-//					}
-					gefs_upsert(am->mnt, mb, nm);
+					err = gefs_upsert(am->mnt, mb, nm);
 					rw_exit(&fs->mutlk);
-//					poperror();
 					gefs_epochclean();
 					nm = 0;
+					if (err != 0) {
+						printf("clear file %llx: %d\n", am->qpath, err);
+						atomic_add_int_nv(&fs->rdonly, 1);
+						goto Recover;
+					}
 				}
 			}
 			if(am->dent != NULL){
@@ -573,11 +535,10 @@ Syncout:
 				wakeup(&am->dent->truncrz);
 				rw_exit(&fs->mutlk);
 			}
-//			poperror();
 			break;
 		}
 Next:
-//		poperror();
+// delayed responses; do we have any?
 //		if(am->m != NULL){
 //			switch(am->m->type){
 //			case Twstat:
@@ -647,10 +608,6 @@ gefs_runtasks(void *p)
 		tsleep_nsec(&now, IPL_NONE, "gefs-tasks", SEC_TO_NSEC(5));
 		if(atomic_load_int(&fs->rdonly))
 			continue;
-//		if(waserror()){
-//			fprint(2, "task error: %s\n", errmsg());
-//			continue;
-//		}
 		nanotime(&now);
 		am = malloc(sizeof(Amsg), M_TEMP, M_WAITOK|M_ZERO);
 		am->op = AOsync;
@@ -662,6 +619,5 @@ gefs_runtasks(void *p)
 			for(i = 0; i < nelem(mnt->cron); i++)
 				gefs_timedsnap(mnt->name, &mnt->cron[i], &now);
 		}
-//		poperror();
 	}
 }
