@@ -200,11 +200,11 @@ gefs_freeamsg(Amsg *a)
  * is returned, otherwise snapfs returns NULL.
  */
 Tree*
-gefs_snapfs(Amsg *a)
+gefs_snapfs(Amsg *a, int *err)
 {
 	Tree *t, *s, *r;
 	Mount *mnt;
-	int err, sweep;
+	int sweep;
 
 	t = NULL;
 	r = NULL;
@@ -219,32 +219,24 @@ gefs_snapfs(Amsg *a)
 		atomic_add_int_nv(&t->memref, 1);
 		break;
 	}
-	if(t == NULL && (t = gefs_opensnap(a->old, NULL)) == NULL)
-		error(Eexist);
-//	if(waserror()){
-//		closesnap(t);
-//		nexterror();
-//	}
+	if(t == NULL && (t = gefs_opensnap(a->old, NULL)) == NULL){
+		*err = EEXIST;
+		return NULL;
+	}
 	if(a->delete){
 		if(mnt != NULL)
 			return NULL;
-		if((err = gefs_delsnap(t, t->succ, a->old, &sweep)) != 0) {
-			gefs_closesnap(t);
-			return NULL;
-		}
-		if (sweep)
+		*err = gefs_delsnap(t, t->succ, a->old, &sweep);
+		if (*err == 0 && sweep)
 			r = t;
-		else
-			gefs_closesnap(t);
 	}else{
 		if((s = gefs_opensnap(a->new, NULL)) != NULL){
 			gefs_closesnap(s);
 			return NULL;
 		}
-		gefs_tagsnap(t, a->new, a->flag);
-		gefs_closesnap(t);
+		*err = gefs_tagsnap(t, a->new, a->flag);
 	}
-//	poperror();
+	gefs_closesnap(t);
 	return r;
 }
 
@@ -375,11 +367,13 @@ gefs_sweep(void *p)
 	oldhd = malloc(fs->narena*sizeof(Bptr), M_TEMP, M_WAITOK|M_ZERO);
 	while(1){
 		am = gefs_chrecv(fs->admchan);
-//		if(waserror()){
+		if(0){
+Recover:
+// XXX: do we have deferred ops? how do we signal failure?
 //			if(am->m != NULL)
 //				rerror(am->m, errmsg());
-//			continue;
-//		}
+			continue;
+		}
 		switch(am->op){
 		case AOsetcfg:
 			gefs_setconf(Oinsert, am->snap, am->key, am->val);
@@ -480,8 +474,11 @@ Syncout:
 //				rw_exit(&fs->mutlk);
 //				nexterror();
 //			}
-			if ((t = gefs_snapfs(am)) == NULL)
-				panic("FIXME snap");
+			t = gefs_snapfs(am, &err);
+			if (err != 0) {
+				rw_exit(&fs->mutlk);
+				goto Recover;
+			}
 			rw_exit(&fs->mutlk);
 //			poperror();
 

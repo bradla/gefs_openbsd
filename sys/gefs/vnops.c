@@ -31,7 +31,7 @@ gefs_upsert(Mount *mnt, Msg *m, int nm)
 	Tree *r;
 
 	if(!(mnt->flag & Lmut))
-		error(Erdonly);
+		return EROFS;
 	r = agetp(&mnt->root);
 	if(r->nlbl != 1 || r->nref != 0) {
 		r = gefs_updatesnap(r, mnt->name, mnt->flag);
@@ -248,9 +248,9 @@ gefs_findparent(Tree *t, vlong up, vlong *qpath, char **name, char *buf, int nbu
 	k.k = kbuf;
 	k.nk = p - kbuf;
 	if(btlookup(t, &k, &kv, buf, nbuf) != 0)
-		error(Esrch);
+		return ENOENT;
 	*name = unpackdkey(kv.v.v, kv.v.nv, qpath);
-	return 1;
+	return 0;
 }
 
 int
@@ -316,7 +316,7 @@ gefs_lookup(void *v)
 	struct vnode *dvp = ap->a_dvp;
 	struct vnode **vpp = ap->a_vpp;
 	struct componentname *cnp = ap->a_cnp;
-	int nname;
+	int nname, err;
 	vlong qpath, up;
 	Dent *dent;
 	Mount *mnt;
@@ -324,9 +324,8 @@ gefs_lookup(void *v)
 	Xdir d;
 	Kvp kv;
 	Key k;
-	int e;
 
-	e = ENOENT;
+	err = ENOENT;
 	*vpp = NULL;
 //	o = dvp->v_data;
 	gefs_epochstart();
@@ -342,10 +341,10 @@ gefs_lookup(void *v)
 	name = cnp->cn_nameptr;
 	nname = cnp->cn_namelen;
 	if(nname > Maxname){
-		e = ENAMETOOLONG;
+		err = ENAMETOOLONG;
 		goto Out;
 	}
-	if((e = cache_lookup(dvp, vpp, cnp)) != -1)
+	if((err = cache_lookup(dvp, vpp, cnp)) != -1)
 		goto Out;
 
 //	if(fsaccess(o, d.mode, d.uid, d.gid, DMEXEC) != 0)
@@ -356,12 +355,12 @@ gefs_lookup(void *v)
 //		name = "";
 //		qpath = -1ULL;
 //		t = agetp(&mnt->root);
-		e = EOPNOTSUPP;
+		err = EOPNOTSUPP;
 		goto Out;
 	}else if(nname == 1 && name[0] == '.'){
 		*ap->a_vpp = ap->a_dvp;
 		vref(ap->a_dvp);
-		e = 0;
+		err = 0;
 		goto Out;
 	}
 	if(cnp->cn_flags & ISDOTDOT){
@@ -373,19 +372,21 @@ gefs_lookup(void *v)
 //			r.wqid[i] = d.qid;
 //			continue;
 //		}
-		gefs_findparent(t, up, &qpath, &name, kbuf, sizeof(kbuf));
+		err = gefs_findparent(t, up, &qpath, &name, kbuf, sizeof(kbuf));
+		if (err != 0)
+			goto Out;
 		dkey(&k, qpath, name, strlen(name), kbuf, sizeof(kbuf));
 	}else{
 		dkey(&k, qpath, name, nname, kbuf, sizeof(kbuf));
 	}
 	if(btlookup(t, &k, &kv, kvbuf, sizeof(kvbuf)) != 0){
-		e = ENOENT;
+		err = ENOENT;
 		if((cnp->cn_nameiop == CREATE || cnp->cn_nameiop == RENAME) &&
 		    (cnp->cn_flags & ISLASTCN)){
-			if((e = VOP_ACCESS(dvp, VWRITE, cnp->cn_cred, curproc)) != 0)
+			if((err = VOP_ACCESS(dvp, VWRITE, cnp->cn_cred, curproc)) != 0)
 				goto Out;
 			cnp->cn_flags |= SAVENAME;
-			e = EJUSTRETURN;
+			err = EJUSTRETURN;
 		}
 		goto Out;
 	}
@@ -396,7 +397,7 @@ gefs_lookup(void *v)
 //	rw_enter(&f->lk, RW_READ);
 //	gefs_clunkdent(f->mnt, f->dent);
 //	gefs_clunkdent(f->mnt, f->dir);
-	if((e = VFS_VGET(dvp->v_mount, d.qid.path, vpp)) != 0){
+	if((err = VFS_VGET(dvp->v_mount, d.qid.path, vpp)) != 0){
 		gefs_clunkdent(mnt, dent);
 		*vpp = nil;
 		goto Out;
@@ -412,11 +413,11 @@ gefs_lookup(void *v)
 		(*vpp)->v_type = VREG;
 	if(!(cnp->cn_flags&LOCKPARENT)||!(cnp->cn_flags&ISLASTCN))
 		VOP_UNLOCK(dvp);
-	e = 0;
+	err = 0;
 Out:
 	gefs_epochend();
 //	rw_exit(&o->lk);
-	return e;
+	return err;
 }
 
 int
@@ -820,7 +821,7 @@ gefs_remove1(struct vnode *dvp, struct vnode *vp)
 //	rw_enter(&f->lk, RW_WRITE);
 //	gefs_clunkfid(f, ao);
 	if(atomic_load_int(&fs->rdonly))
-		error(Erdonly);
+		return EROFS;
 	while(dent->trunc)
 		rwsleep(&dent->truncrz, &fs->mutlk, IPL_NONE, "truncate", 0);
 	rw_enter(&dent->lk, RW_WRITE);

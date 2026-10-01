@@ -68,7 +68,7 @@ void	gefs_touch(Dent*, Msg*);
 int	gefs_vget(struct mount*, ino_t, struct vnode**);
 
 Tree*	gefs_updatesnap(Tree*, char*, int);
-void	gefs_tagsnap(Tree*, char*, int);
+int	gefs_tagsnap(Tree*, char*, int);
 int	gefs_delsnap(Tree*, vlong, char*, int*);
 void	gefs_freedl(Dlist*);
 Tree*	gefs_opentree(vlong);
@@ -138,7 +138,7 @@ int	checkfs(int);
 
 //label_t*	_waserror(void);
 //_Noreturn void	error(char*, ...);
-#define error(...)	panic("%s", __VA_ARGS__)
+//#define error(...)	panic("%s", __VA_ARGS__)
 _Noreturn void	gefs_broke(char*, ...);
 void	writetrace(void*, vlong);
 void	_trace(char*, Bptr, vlong, vlong);

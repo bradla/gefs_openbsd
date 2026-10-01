@@ -360,7 +360,7 @@ gefs_delsnap(Tree *t, vlong succ, char *name, int *dosweep)
 		if(strcmp(name, "dump") == 0
 		|| strcmp(name, "empty") == 0
 		|| strcmp(name, "adm") == 0)
-			error(Esnapr);
+			return EPERM;
 
 		m[nm].op = Odelete;
 		m[nm].p.k.k = p;
@@ -428,7 +428,7 @@ gefs_delsnap(Tree *t, vlong succ, char *name, int *dosweep)
  * its reference count. This labelled snapshot
  * will show up in the dump.
  */
-void
+int
 gefs_tagsnap(Tree *t, char *name, int flg)
 {
 	char *p, buf[3][Keymax]; // FIXME: size
@@ -441,7 +441,7 @@ gefs_tagsnap(Tree *t, char *name, int flg)
 	if(strcmp(name, "dump") == 0
 	|| strcmp(name, "empty") == 0
 	|| strcmp(name, "adm") == 0)
-		error(Ename);
+		return EPERM;
 
 	i = 0;
 	if(flg & Lmut){
@@ -485,7 +485,7 @@ gefs_tagsnap(Tree *t, char *name, int flg)
 		lbl2kv(name, t->gen, flg, &m[i].p, buf[i], sizeof(buf[i]));
 		i++;
 	}
-	gefs_btupsert(&fs->snap, m, i);
+	return gefs_btupsert(&fs->snap, m, i);
 }
 
 /*
