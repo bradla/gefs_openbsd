@@ -1042,10 +1042,8 @@ gefs_trybalance(Tree *t, Path *p, Path *pp, int idx)
 		getval(p->b, idx-1, &kl);
 		bp = getptr(&kl, &fill);
 		if(fill + gefs_blkfill(m) < spc){
-			if((l = gefs_getblk(bp, 0)) == NULL){
-				err = EIO;
+			if((l = gefs_getblk(bp, 0, &err)) == NULL)
 				goto Done;
-			}
 			err = gefs_rotmerge(t, p, pp, idx-1, l, m);
 			goto Done;
 		}
@@ -1054,10 +1052,8 @@ gefs_trybalance(Tree *t, Path *p, Path *pp, int idx)
 		getval(p->b, idx+1, &kr);
 		bp = getptr(&kr, &fill);
 		if(fill + gefs_blkfill(m) < spc){
-			if((r = gefs_getblk(bp, 0)) == NULL) {
-				err = EIO;
+			if((r = gefs_getblk(bp, 0, &err)) == NULL)
 				goto Done;
-			}
 			err = gefs_rotmerge(t, p, pp, idx, m, r);
 			goto Done;
 		}
@@ -1301,7 +1297,8 @@ gefs_btupsert(Tree *t, Msg *msg, int nmsg)
 	}
 	npull = 0;
 Again:
-	b = gefs_getroot(t, &height);
+	if ((b = gefs_getroot(t, &height, &err)) == NULL)
+		return err;
 	if(npull == 0 && b->type == Tpivot && b->nval > 1 && !filledbuf(b, nmsg, sz)){
 		if((err = gefs_fastupsert(t, b, msg, nmsg)) != 0){
 			gefs_dropblk(b);
@@ -1333,7 +1330,11 @@ Again:
 		victim(b, &path[npath]);
 		getval(b, path[npath].idx, &sep);
 		bp = unpackbp(sep.v.v, sep.v.nv);
-		b = gefs_getblk(bp, 0);
+		if ((b = gefs_getblk(bp, 0, &err)) == NULL) {
+			atomic_add_int_nv(&fs->rdonly, 1);
+			gefs_freepath(t, path, npath, 0, pathsz);
+			return err;
+		}
 		npath++;
 		assert(npath < height+2);
 	}
@@ -1391,7 +1392,7 @@ Again:
 }
 
 Blk*
-gefs_getroot(Tree *t, int *h)
+gefs_getroot(Tree *t, int *h, int *err)
 {
 	Bptr bp;
 
@@ -1401,7 +1402,7 @@ gefs_getroot(Tree *t, int *h)
 		*h = t->ht;
 	rw_exit(&t->lk);
 
-	return gefs_getblk(bp, 0);
+	return gefs_getblk(bp, 0, err);
 }
 
 /*
@@ -1416,8 +1417,8 @@ btlookup(Tree *t, Key *k, Kvp *r, char *buf, int nbuf)
 	Bptr bp;
 	Msg m;
 
-	if((b = gefs_getroot(t, &h)) == NULL)
-		return EIO;
+	if((b = gefs_getroot(t, &h, &err)) == NULL)
+		return err;
 	if((p = malloc(h * sizeof(Blk*), M_TEMP, M_NOWAIT | M_ZERO)) == nil){
 		gefs_dropblk(b);
 		return ENOMEM;
@@ -1428,7 +1429,9 @@ btlookup(Tree *t, Key *k, Kvp *r, char *buf, int nbuf)
 		if(blksearch(p[i-1], k, r, &same) == -1)
 			break;
 		bp = unpackbp(r->v.v, r->v.nv);
-		p[i] = gefs_getblk(bp, 0);
+		if ((p[i] = gefs_getblk(bp, 0, &err)) == NULL)
+			goto Error;
+			
 	}
 	if(p[h-1] != nil)
 		blksearch(p[h-1], k, r, &ok);
@@ -1451,11 +1454,12 @@ btlookup(Tree *t, Key *k, Kvp *r, char *buf, int nbuf)
 			ok = apply(r, &m, buf, nbuf);
 		}
 	}
+	err = ok ? 0 : ENOENT;
+Error:
 	for(i = 0; i < h; i++)
 		gefs_dropblk(p[i]);
 	gefs_dropblk(b);
 	free(p, M_TEMP, h * sizeof(Blk*));
-	err = ok ? 0 : ENOENT;
 	return err;
 }
 
@@ -1478,7 +1482,7 @@ btnewscan(Scan *s, char *pfx, int npfx)
 int
 btenter(Tree *t, Scan *s)
 {
-	int i, same;
+	int i, same, err;
 	Scanp *p;
 	Msg m, c;
 	Bptr bp;
@@ -1487,8 +1491,8 @@ btenter(Tree *t, Scan *s)
 
 	if(s->donescan)
 		return 0;
-	if((b = gefs_getroot(t, &s->ht)) == NULL)
-		return EIO;
+	if((b = gefs_getroot(t, &s->ht, &err)) == NULL)
+		return err;
 	if((s->path = malloc(s->ht * sizeof(Scanp), M_TEMP, M_NOWAIT | M_ZERO)) == nil){
 		gefs_dropblk(b);
 		return ENOMEM;
@@ -1513,8 +1517,8 @@ btenter(Tree *t, Scan *s)
 				}
 			}
 			bp = unpackbp(v.v.v, v.v.nv);
-			if((b = gefs_getblk(bp, 0)) == NULL)
-				return EIO;
+			if((b = gefs_getblk(bp, 0, &err)) == NULL)
+				return err;
 			p[i+1].b = b;
 		}else if(p[i].vi == -1 || !same || !s->first)
 			p[i].vi++;
@@ -1524,7 +1528,7 @@ btenter(Tree *t, Scan *s)
 }
 
 int
-btnext(Scan *s, Kvp *r)
+btnext(Scan *s, Kvp *r, int *err)
 {
 	int i, j, h, ok, start, bufsrc;
 	Scanp *p;
@@ -1561,8 +1565,8 @@ Again:
 		for(i = start; i < h; i++){
 			getval(p[i-1].b, p[i-1].vi, &kv);
 			bp = unpackbp(kv.v.v, kv.v.nv);
-			if((p[i].b = gefs_getblk(bp, 0)) == nil)
-				return EIO;
+			if((p[i].b = gefs_getblk(bp, 0, err)) == nil)
+				return 0;
 		}
 
 		/* find the minimum key along the path up */

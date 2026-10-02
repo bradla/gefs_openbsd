@@ -276,10 +276,10 @@ gefs_dump_qid(Qid q)
 void
 gefs_rshowblk(Blk *b, int indent, int recurse)
 {
-	Blk *c;
-	int i;
+	int i, err;
 	Bptr bp;
 	Kvp kv;
+	Blk *c;
 	Msg m;
 
 	if(indent > sizeof(spc)/4)
@@ -308,7 +308,7 @@ gefs_rshowblk(Blk *b, int indent, int recurse)
 				gefs_dump_kvp(&kv, 1);
 				printf("\n");
 				bp = unpackbp(kv.v.v, kv.v.nv);
-				c = gefs_getblk(bp, 0);
+				c = gefs_getblk(bp, 0, &err);
 				if(recurse)
 					gefs_rshowblk(c, indent + 1, 1);
 				gefs_dropblk(c);
@@ -351,9 +351,10 @@ gefs_dump_blk(Blk *b, char *m, int recurse)
 void
 gefs_dump_bp(Bptr bp, int recurse)
 {
+	int err;
 	Blk *b;
 
-	b = gefs_getblk(bp, GBnochk);
+	b = gefs_getblk(bp, GBnochk, &err);
 	gefs_rshowblk(b, 0, recurse);
 	gefs_dropblk(b);
 }

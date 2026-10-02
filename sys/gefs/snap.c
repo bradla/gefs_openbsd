@@ -162,12 +162,13 @@ gefs_freedl(Dlist *dl)
 	Bptr bp;
 	Blk *b;
 	char *p;
-	int done;
+	int done, err;
 
 	bp = dl->hd;
 	done = 0;
 	while(bp.addr != -1 && !done){
-		b = gefs_getblk(bp, 0);
+		if ((b = gefs_getblk(bp, 0, &err)) == NULL)
+			panic("load dlist");
 		for(p = b->data; p != b->data+b->logsz; p += 8){
 			qe.op = Qfree;
 			qe.bp.addr = UNPACK64(p);
@@ -195,6 +196,7 @@ static void
 gefs_splicedl(Dlist *d, Dlist *m)
 {
 	Blk *b;
+	int err;
 
 	/*
 	 * If the dest dlist didn't exist,
@@ -215,7 +217,8 @@ gefs_splicedl(Dlist *d, Dlist *m)
 //			gefs_enqueue(m->ins);
 //			dropblk(m->ins);
 //		}
-		b = gefs_getblk(d->tl, 0);
+		if ((b = gefs_getblk(d->tl, 0, &err)) == NULL)
+			panic("splice dlist");
 		gefs_setflag(b, Bdirty, 0);
 		b->logp = m->hd;
 		d->tl = m->tl;
@@ -289,12 +292,13 @@ gefs_reclaimblocks(vlong gen, vlong succ, vlong prev)
 	Scan s;
 	int err;
 
+	err = 0;
 	pfx[0] = Kdlist;
 	PACK64(pfx+1, gen);
 	btnewscan(&s, pfx, sizeof(pfx));
 	btenter(&fs->snap, &s);
 	while(1){
-		if(!btnext(&s, &s.kv))
+		if(!btnext(&s, &s.kv, &err))
 			break;
 		kv2dlist(&s.kv, &dl);
 		if(succ != -1 && dl.bgen <= prev) {
@@ -308,15 +312,18 @@ gefs_reclaimblocks(vlong gen, vlong succ, vlong prev)
 				goto error;
 		}
 	}
+error:
 	btexit(&s);
-	if(succ != -1){
+	if(err == 0 && succ != -1){
 		pfx[0] = Kdlist;
 		PACK64(pfx+1, succ);
 		btnewscan(&s, pfx, sizeof(pfx));
 		btenter(&fs->snap, &s);
 		while(1){
-			if(!btnext(&s, &s.kv))
+			if(!btnext(&s, &s.kv, &err)) {
+				btexit(&s);
 				break;
+			}
 			kv2dlist(&s.kv, &dl);
 			if(dl.bgen <= prev)
 				continue;
@@ -325,9 +332,6 @@ gefs_reclaimblocks(vlong gen, vlong succ, vlong prev)
 		}
 		btexit(&s);
 	}
-	return 0;
-error:
-	btexit(&s);
 	return err;
 }
 
@@ -653,6 +657,7 @@ gefs_killblk(Tree *t, Bptr bp)
 	Blk *b;
 	Dlist *dl;
 	char *p;
+	int err;
 
 	/* 
 	 * When we have a forked snap, blocks allocated before the fork
@@ -675,10 +680,10 @@ gefs_killblk(Tree *t, Bptr bp)
 		dl->logsz = 0;	
 //		gefs_cacheins(b);
 	}else{
-		if ((b = gefs_getblk(dl->hd, 0)) == NULL){
+		if ((b = gefs_getblk(dl->hd, 0, &err)) == NULL){
 			if (gefs_putdl(dl) != 0)
 				panic("putdl");
-			return EIO;
+			return err;
 		}
 	}
 	

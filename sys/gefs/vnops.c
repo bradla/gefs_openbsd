@@ -379,9 +379,9 @@ gefs_lookup(void *v)
 	}else{
 		dkey(&k, qpath, name, nname, kbuf, sizeof(kbuf));
 	}
-	if(btlookup(t, &k, &kv, kvbuf, sizeof(kvbuf)) != 0){
-		err = ENOENT;
-		if((cnp->cn_nameiop == CREATE || cnp->cn_nameiop == RENAME) &&
+	if((err = btlookup(t, &k, &kv, kvbuf, sizeof(kvbuf))) != 0){
+		if(err == ENOENT &&
+		    (cnp->cn_nameiop == CREATE || cnp->cn_nameiop == RENAME) &&
 		    (cnp->cn_flags & ISLASTCN)){
 			if((err = VOP_ACCESS(dvp, VWRITE, cnp->cn_cred, curproc)) != 0)
 				goto Out;
@@ -391,8 +391,10 @@ gefs_lookup(void *v)
 		goto Out;
 	}
 	kv2dir(&kv, &d);
-	if((dent = gefs_getdent(mnt, qpath, &d)) == NULL)
+	if((dent = gefs_getdent(mnt, qpath, &d)) == NULL) {
+		err = ENOENT;
 		goto Out;
+	}
 //	f = gefs_dupfid(o);
 //	rw_enter(&f->lk, RW_READ);
 //	gefs_clunkdent(f->mnt, f->dent);
@@ -561,7 +563,7 @@ gefs_create1(struct vnode *dvp, struct vnode **vpp,
 {
 	char *p, buf[Kvmax], upkbuf[Keymax], upvbuf[Maxent], name[Keymax];
 	struct timespec now;
-	int nm, dgid, perm, e;
+	int nm, dgid, perm, err;
 	Mount *mnt;
 	Dent *de, *pde;
 	Msg mb[3];
@@ -577,15 +579,15 @@ gefs_create1(struct vnode *dvp, struct vnode **vpp,
 //	de = f->dent;
 	rw_enter(&pde->lk, RW_READ);
 	if(fs->nextqid >= Qdump){
-		e = ENOSPC;
+		err = ENOSPC;
 		goto error;
 	}
 	if(pde->gone){
-		e = EINVAL;
+		err = EINVAL;
 		goto error;
 	}
 	if((pde->d.mode & GEFS_DMDIR) == 0){
-		e = ENOTDIR;
+		err = ENOTDIR;
 		goto error;
 	}
 	dgid = pde->d.gid;
@@ -633,13 +635,17 @@ gefs_create1(struct vnode *dvp, struct vnode **vpp,
 	}
 	gefs_touch(pde, &mb[nm++]);
 	assert(nm <= nelem(mb));
-	gefs_upsert(mnt, mb, nm);
+	if ((err = gefs_upsert(mnt, mb, nm)) != 0)
+		goto ecreate;
 
-	if((e = VFS_VGET(dvp->v_mount, d.qid.path, vpp)) != 0){
+	if((err = VFS_VGET(dvp->v_mount, d.qid.path, vpp)) != 0){
 		*vpp = nil;
 		goto ecreate;
 	}
-	de = gefs_getdent(mnt, pde->d.qid.path, &d);
+	if ((de = gefs_getdent(mnt, pde->d.qid.path, &d)) == NULL) {
+		err = ENOENT;
+		goto ecreate;
+	}
 //	n = gefs_dupfid(f);
 //	n->pqpath = f->qpath;
 //	n->qpath = d.qid.path;
@@ -667,7 +673,7 @@ error:
 ecreate:
 //	rw_exit(&f->lk);
 	gefs_epochclean();
-	return e;
+	return err;
 }
 
 int
@@ -685,12 +691,8 @@ gefs_writestr(struct vnode *vp, char *str, size_t len)
 	if(len+1 >= Blksz)
 		return EINVAL;
 	r = agetp(&mnt->root);
-	b = gefs_newdblk(r, dent->d.qid.path, 0);
-//	if(waserror()){
-//		freeblk(r, b);
-//		dropblk(b);
-//		nexterror();
-//	}
+	if ((b = gefs_newdblk(r, dent->d.qid.path, 0)) == NULL)
+		return ENOSPC;
 	m.op = Oinsert;
 	m.p.k.k = kbuf;
 	m.p.k.nk = Offksz;
@@ -706,9 +708,7 @@ gefs_writestr(struct vnode *vp, char *str, size_t len)
 
 	packbp(m.p.v.v, m.p.v.nv, &b->bp);
 	gefs_dropblk(b);
-	if(gefs_upsert(mnt, &m, 1) != 0)
-		return EIO;
-	return 0;
+	return gefs_upsert(mnt, &m, 1);
 }
 
 int
@@ -802,7 +802,7 @@ gefs_remove1(struct vnode *dvp, struct vnode *vp)
 {
 //	char *e;
 	char *buf;
-	int nm, error;
+	int nm, err;
 	Msg mb[3];
 	Mount *mnt;
 	Amsg *am;
@@ -810,7 +810,6 @@ gefs_remove1(struct vnode *dvp, struct vnode *vp)
 	Tree *t;
 	Kvp kv;
 
-//	f = vp->v_data;
 	dent = vp->v_data;
 	mnt = vp->v_mount->mnt_data;
 	t = agetp(&mnt->root);
@@ -818,28 +817,20 @@ gefs_remove1(struct vnode *dvp, struct vnode *vp)
 	am = NULL;
 	buf = malloc(Kvmax, M_TEMP, M_WAITOK|M_ZERO);
 	rw_enter(&fs->mutlk, RW_WRITE);
-//	rw_enter(&f->lk, RW_WRITE);
-//	gefs_clunkfid(f, ao);
-	if(atomic_load_int(&fs->rdonly))
-		return EROFS;
+	if(atomic_load_int(&fs->rdonly)) {
+		err = EROFS;
+		goto Error0;
+	}
 	while(dent->trunc)
 		rwsleep(&dent->truncrz, &fs->mutlk, IPL_NONE, "truncate", 0);
 	rw_enter(&dent->lk, RW_WRITE);
-//	if(waserror()){
-//		wunlock(f->dent);
-//		wunlock(f);
-//		putfid(f);
-//		freeamsg(*ao);
-//		*ao = nil;
-//		nexterror();
-//	}
 	if(dent->d.qid.path & Qmagic){
-		error = EPERM;
-		goto Error;
+		err = EPERM;
+		goto Error1;
 	}
 	if(dent->gone){
-		error = EEXIST;
-		goto Error;
+		err = EEXIST;
+		goto Error1;
 	}
 	/*
 	 * we need a double check that the file is in the tree
@@ -850,12 +841,14 @@ gefs_remove1(struct vnode *dvp, struct vnode *vp)
 	 * this means we can theoretically get some deletions
 	 * of files that are already gone.
 	 */
-	if((error = btlookup(t, &dent->k, &kv, buf, Kvmax)) != 0)
-		goto Error;
-//	if((e = candelete(f)) != nil)
-//		error(e);
-//	if(fsaccess(f, f->dmode, f->duid, f->dgid, DMWRITE) == -1)
-//		error(Eperm);
+	if((err = btlookup(t, &dent->k, &kv, buf, Kvmax)) != 0)
+		goto Error1;
+//	if((err = candelete(f)) != nil)
+//		goto Error1;
+//	if(fsaccess(f, f->dmode, f->duid, f->dgid, DMWRITE) == -1){
+//		err = EPERM;
+//		goto Error1;
+//	}
 
 //	gefs_freeamsg(*ao);
 	am = nil;
@@ -885,25 +878,24 @@ gefs_remove1(struct vnode *dvp, struct vnode *vp)
 	}
 	gefs_touch(dvp->v_data, &mb[nm++]);
 	assert(nm <= nelem(mb));
-	gefs_upsert(mnt, mb, nm);
+	if ((err = gefs_upsert(mnt, mb, nm)) != 0)
+		goto Error1;
 	dent->gone = 1;
 	rw_exit(&dent->lk);
-//	rw_exit(&f->lk);
 	rw_exit(&fs->mutlk);
 	gefs_epochclean();
 	free(buf, M_TEMP, Kvmax);
 	if(am != nil)
 		gefs_chsend(fs->admchan, am);
 	return 0;
-Error:
+Error1:
 	rw_exit(&dent->lk);
-//	rw_exit(&f->lk);
+Error0:
 	rw_exit(&fs->mutlk);
 	gefs_epochclean();
-//	putfid(f);
 	gefs_freeamsg(am);
 	free(buf, M_TEMP, Kvmax);
-	return error;
+	return err;
 }
 
 int
@@ -940,12 +932,12 @@ gefs_access(void *v)
 }
 
 int
-gefs_writeb(Mount *mnt, Dent *dent, Msg *m, Bptr *ret, struct uio *uio, vlong o, vlong n, vlong sz)
+gefs_writeb(Mount *mnt, Dent *dent, Msg *m, Bptr *ret, struct uio *uio, vlong o, vlong n, vlong sz, int *err)
 {
 	char buf[Kvmax];
 	vlong fb, fo;
-	Blk *b, *t;
 	int seq;
+	Blk *b, *t;
 	Tree *r;
 	Bptr bp;
 	Kvp kv;
@@ -961,19 +953,18 @@ gefs_writeb(Mount *mnt, Dent *dent, Msg *m, Bptr *ret, struct uio *uio, vlong o,
 		seq = 1;
 	else
 		seq = 0;
-	r = agetp(&mnt->root);
-	b = gefs_newdblk(r, dent->d.qid.path, seq);
-//	if(waserror()){
-//		freeblk(r, b);
-//		dropblk(b);
-//		nexterror();
-//	}
 	t = nil;
-	if(btlookup(r, &m->p.k, &kv, buf, sizeof(buf)) == 0){
+	r = agetp(&mnt->root);
+	if ((b = gefs_newdblk(r, dent->d.qid.path, seq)) == NULL) {
+		*err = ENOSPC;
+		return -1;
+	}
+	*err = btlookup(r, &m->p.k, &kv, buf, sizeof(buf));
+	if(*err == 0){
 		bp = unpackbp(kv.v.v, kv.v.nv);
 		if(fb < sz && (fo != 0 || n != Blksz)){
-			t = gefs_getblk(bp, GBraw);
-			if(t == nil){
+			t = gefs_getblk(bp, GBraw, err);
+			if(t == nil && *err != ENOENT){
 				gefs_freeblk(r, b);
 				gefs_dropblk(b);
 				return -1;
@@ -981,10 +972,19 @@ gefs_writeb(Mount *mnt, Dent *dent, Msg *m, Bptr *ret, struct uio *uio, vlong o,
 			memcpy(b->b->b_data, t->b->b_data, Blksz);
 			gefs_dropblk(t);
 		}
+	} else if (*err != ENOENT) {
+		gefs_freeblk(r, b);
+		gefs_dropblk(b);
+		return -1;
 	}
+
 	if(fo+n > Blksz)
 		n = Blksz-fo;
-	uiomove(b->b->b_data + fo, n, uio);
+	if ((*err = uiomove(b->b->b_data + fo, n, uio)) != 0) {
+		gefs_freeblk(r, b);
+		gefs_dropblk(b);
+		return -1;
+	}
 	if(t == nil){
 		if(fo > 0)
 			memset(b->b->b_data, 0, fo);
@@ -992,7 +992,6 @@ gefs_writeb(Mount *mnt, Dent *dent, Msg *m, Bptr *ret, struct uio *uio, vlong o,
 			memset(b->b->b_data+fo+n, 0, Blksz-fo-n);
 	}
 	gefs_enqueue(b);
-//	poperror();
 
 	packbp(m->p.v.v, m->p.v.nv, &b->bp);
 	*ret = b->bp;
@@ -1010,7 +1009,7 @@ gefs_write(void *v)
 	struct timespec now;
 	Dent *de;
 	Mount *mnt;
-	int e;
+	int err;
 
 	vlong n, o, c, w, nkv;
 	ulong msz;
@@ -1020,7 +1019,7 @@ gefs_write(void *v)
 	Tree *t;
 
 	if(atomic_load_int(&fs->rdonly))
-		return EPERM;
+		return EROFS;
 	de = vp->v_data;
 	if(de->d.flag & GEFS_FDEVNOD)
 		return spec_write(ap);
@@ -1036,7 +1035,7 @@ gefs_write(void *v)
 		rwsleep(&de->truncrz, &fs->mutlk, IPL_NONE, "truncate", 0);
 	rw_enter(&de->lk, RW_WRITE);
 	if(de->gone){
-		e = EINVAL;
+		err = EINVAL;
 		goto error;
 	}
 
@@ -1044,7 +1043,7 @@ gefs_write(void *v)
 	o = uio->uio_offset;
 	c = uio->uio_resid;
 	if(o < 0 || o >= (1ULL<<63) - c){
-		e = ENOSPC;
+		err = ENOSPC;
 		goto error;
 	}
 	if(ap->a_ioflag & IO_APPEND)
@@ -1058,11 +1057,9 @@ gefs_write(void *v)
 		kv[i].p.k.nk = Offksz;
 		kv[i].p.v.v = vbuf + i*Ptrsz;
 		kv[i].p.v.nv = Ptrsz;
-		n = gefs_writeb(mnt, de, &kv[i], &bp[i], uio, o, c, de->d.length);
-		if(n == -1){
-			e = EIO;
+		n = gefs_writeb(mnt, de, &kv[i], &bp[i], uio, o, c, de->d.length, &err);
+		if(n == -1)
 			goto ewrite;
-		}
 		w += n;
 		o += n;
 		c -= n;
@@ -1089,10 +1086,8 @@ gefs_write(void *v)
 
 	kv[i].p.v.v = sbuf;
 	kv[i].p.v.nv = p - sbuf;
-	if(gefs_upsert(mnt, kv, i+1) != 0){
-		e = EIO;
+	if((err = gefs_upsert(mnt, kv, i+1)) != 0)
 		goto ewrite;
-	}
 
 	rw_exit(&de->lk);
 //	rw_exit(&f->lk);
@@ -1111,7 +1106,7 @@ error:
 	rw_exit(&fs->mutlk);
 	gefs_epochclean();
 	free(kv, M_TEMP, msz);
-	return e;
+	return err;
 }
 
 int
@@ -1147,7 +1142,7 @@ gefs_setattr(void *v)
 	struct ucred *cred = ap->a_cred;
 	char *opbuf;
 	char *p, /* *e,*/ *strs;
-	int op, error, mode;
+	int op, err, mode;
 	Mount *mnt;
 	Dent *de;
 	Msg m;
@@ -1155,7 +1150,7 @@ gefs_setattr(void *v)
 	Tree *t;
 
 //	*ao = nil;
-	error = 0;
+	err = 0;
 	de = vp->v_data;
 	mnt = vp->v_mount->mnt_data;
 	opbuf = emalloc(Kvmax, 1);
@@ -1164,20 +1159,16 @@ gefs_setattr(void *v)
 	while(de->trunc)
 		rwsleep(&de->truncrz, &fs->mutlk, IPL_NONE, "truncate", 0);
 	rw_enter(&de->lk, RW_WRITE);
-//	if(waserror()){
-//		wunlock(de);
-//		nexterror();
-//	}
 	if(de->gone){
-		error = EBADF;
+		err = EBADF;
 		goto Error;
 	}
 	if(de->d.qid.path & Qmagic){
-		error = EBADF;
+		err = EBADF;
 		goto Error;
 	}
 	if(de->d.qid.path & Qmagic){
-		error = EPERM;
+		err = EPERM;
 		goto Error;
 	}
 
@@ -1188,14 +1179,15 @@ gefs_setattr(void *v)
 	op = 0;
 
 //	if(d.qid.path != ~0 || d.qid.vers != ~0 || d.qid.type != 0xff || d.type != 0xffff || d.dev != ~0)
-//		error(Ewstatq);
+//		err(Ewstatq);
 	if(vap->va_size != VNOVAL){
 		if(vap->va_size < 0 || (de->d.mode & GEFS_DMDIR) != 0){
-			error = EPERM;
+			err = EPERM;
 			goto Error;
 		}
 		if(vap->va_size != de->d.length){
 			if(vap->va_size < de->d.length){
+// FIXME: need to send the trunc msg
 //				*ao = emalloc(sizeof(Amsg), 1);
 				de->trunc = 1;
 //				atomic_add_int_nv(&de->ref, 1);
@@ -1217,11 +1209,11 @@ gefs_setattr(void *v)
 	if(vap->va_mode != VNOVAL){
 		mode = gefs_va2mode(vap->va_mode);
 		if((mode^de->d.mode) & GEFS_DMDIR){
-			error = EPERM;
+			err = EPERM;
 			goto Error;
 		}
 		if(mode & ~(GEFS_DMDIR|0777)){
-			error = EPERM;
+			err = EPERM;
 			goto Error;
 		}
 		if(mode != de->d.mode){
@@ -1244,12 +1236,12 @@ gefs_setattr(void *v)
 	}
 //	if(*d.uid != '\0'){
 //		if(strlen(d.uid) > Maxuname)
-//			error(Elength);
+//			err(Elength);
 //		rlock(&fs->userlk);
 //		u = name2user(d.uid);
 //		if(u == nil){
 //			runlock(&fs->userlk);
-//			error(Enouser);
+//			err(Enouser);
 //		}
 //		n.uid = u->id;
 //		runlock(&fs->userlk);
@@ -1261,12 +1253,12 @@ gefs_setattr(void *v)
 //	}
 //	if(*d.gid != '\0'){
 //		if(strlen(d.gid) > Maxuname)
-//			error(Elength);
+//			err(Elength);
 //		rlock(&fs->userlk);
 //		u = name2user(d.gid);
 //		if(u == nil){
 //			runlock(&fs->userlk);
-//			error(Enogrp);
+//			err(Enogrp);
 //		}
 //		n.gid = u->id;
 //		runlock(&fs->userlk);
@@ -1277,7 +1269,7 @@ gefs_setattr(void *v)
 //		}
 //	}
 //	if(*d.muid != '\0')
-//		error(Eperm);
+//		err(Eperm);
 //	if(nulldir && rename == 0){
 //		*ao = emalloc(sizeof(Amsg), 1);
 //		(*ao)->op = AOsync;
@@ -1291,20 +1283,20 @@ gefs_setattr(void *v)
 
 	if(op & Owsize){
 		if(gefs_permok(vp, de->d.mode, de->d.uid, de->d.gid, GEFS_DMWRITE) == -1){
-			error = EPERM;
+			err = EPERM;
 			goto Error;
 		}
 	}
 	if(op & (Owmode|Owmtime)){
 		if(cred->cr_uid != de->d.uid && !groupleader(cred->cr_uid, de->d.gid)){
-			error = EPERM;
+			err = EPERM;
 			goto Error;
 		}
 	}
 	if(op & Owgid){
 		if(!(cred->cr_uid == de->d.uid && ingroup(cred->cr_uid, n.gid))
 		&& !(groupleader(cred->cr_uid, de->d.gid) && groupleader(cred->cr_uid, n.gid))){
-			error = EPERM;
+			err = EPERM;
 			goto Error;
 		}
 	}
@@ -1313,22 +1305,24 @@ gefs_setattr(void *v)
 	m.p.k = de->k;
 	m.p.v.v = opbuf;
 	m.p.v.nv = p - opbuf;
-	gefs_upsert(mnt, &m, 1);
+	if ((err = gefs_upsert(mnt, &m, 1)) != 0)
+		goto Error;
 
 	de->d = n;
 
 //Noupdate:
-	error = 0;
+	err = 0;
 Error:
-//	if(error != 0 && *ao != NULL){
+//	if(err != 0 && *ao != NULL){
 //		freemsg(*ao);
 //		*ao = NULL;
 //	}
+	free(strs, M_TEMP, 65536);
 	free(opbuf, M_TEMP, Kvmax);
 	rw_exit(&de->lk);
 	rw_exit(&fs->mutlk);
 	gefs_epochclean();
-	return error;
+	return err;
 }
 
 int
@@ -1437,7 +1431,7 @@ gefs_rename(void *v)
 }
 
 Blk*
-gefs_readb(Tree *t, Dent *d, vlong o, vlong *fop)
+gefs_readb(Tree *t, Dent *d, vlong o, vlong *fop, int *err)
 {
 	char buf[Offksz], kvbuf[Offksz+32];
 	vlong fb;
@@ -1454,11 +1448,11 @@ gefs_readb(Tree *t, Dent *d, vlong o, vlong *fop)
 	PACK64(k.k+1, d->d.qid.path);
 	PACK64(k.k+9, fb);
 
-	if(btlookup(t, &k, &kv, kvbuf, sizeof(kvbuf)) != 0)
-		return nil;
+	if((*err = btlookup(t, &k, &kv, kvbuf, sizeof(kvbuf))) != 0)
+		return NULL;
 
 	bp = unpackbp(kv.v.v, kv.v.nv);
-	return gefs_getblk(bp, GBraw);
+	return gefs_getblk(bp, GBraw, err);
 }
 
 int
@@ -1487,7 +1481,12 @@ gefs_read1(struct vnode *vp, struct uio *uio)
 	if(o + c > de->d.length)
 		c = de->d.length - o;
 	while(c > 0){
-		b = gefs_readb(t, de, o, &fo);
+		b = gefs_readb(t, de, o, &fo, &err);
+		if(b == NULL && err != ENOENT){
+			rw_exit(&de->lk);
+			gefs_epochend();
+			return err;
+		}
 		n = Blksz - fo;
 		if(n > c)
 			n = c;
@@ -1526,15 +1525,14 @@ gefs_readdir(void *v)
 	struct uio *uio = ap->a_uio;
 	char pfx[Dpfxsz];
 	char buf[512];
-	int ns, nd, e = 0;
+	int ns, nd, err;
 	Mount *mnt;
 	Dent *dent;
 	Tree *t;
 	Scan *s;
 
 	gefs_epochstart();
-//	rw_enter(&f->lk, RW_WRITE);
-	e = 0;
+	err = 0;
 	mnt = vp->v_mount->mnt_data;
 	dent = vp->v_data;
 	rw_enter(&dent->lk, RW_WRITE);
@@ -1542,12 +1540,12 @@ gefs_readdir(void *v)
 	t = mnt->root;
 
 	if (uio->uio_rw != UIO_READ)
-		return (EINVAL);
+		err = EINVAL;
 	if(s == nil && uio->uio_offset != 0)
-		e = EINVAL;
+		err = EINVAL;
 	if(s != nil && uio->uio_offset != 0 && uio->uio_offset != s->offset)
-		e = EINVAL;
-	if(e != 0)
+		err = EINVAL;
+	if(err != 0)
 		goto Out;
 	if(uio->uio_offset == 0){
 		s = malloc(sizeof(Scan), M_TEMP, M_WAITOK | M_ZERO);
@@ -1565,19 +1563,15 @@ gefs_readdir(void *v)
 		ns = kv2dirent(&s->kv, buf, sizeof(buf));
 		if(ns <= 0 || ns > uio->uio_resid)
 			goto Out;
-		e = uiomove(buf, ns, uio);
-		if(e)
+		if ((err = uiomove(buf, ns, uio)) != 0)
 			goto Out;
 		s->overflow = 0;
 	}
-	if((e = btenter(t, s)) != 0)
+	if((err = btenter(t, s)) != 0)
 		goto Out;
 	while(uio->uio_resid > 0){
-		ns = btnext(s, &s->kv);
-		if(ns < 0){
-			e = ENOMEM;
+		if ((ns = btnext(s, &s->kv, &err)) == -1)
 			break;
-		}
 		if(ns == 0){
 			*ap->a_eofflag = 1;
 			break;
@@ -1587,8 +1581,8 @@ gefs_readdir(void *v)
 			s->overflow = 1;
 			break;
 		}
-		e = uiomove(buf, nd, uio);
-		if(e)
+		err = uiomove(buf, nd, uio);
+		if(err)
 			break;
 	}
 	btexit(s);
@@ -1596,7 +1590,7 @@ gefs_readdir(void *v)
 Out:
 	rw_exit(&dent->lk);
 	gefs_epochend();
-	return e;
+	return err;
 }
 
 int

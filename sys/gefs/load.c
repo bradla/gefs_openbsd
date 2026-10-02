@@ -46,13 +46,18 @@ int
 gefs_loadarena(Arena *a, Bptr hd)
 {
 	Blk *h0, *h1, *b;
+	int err;
 	Bptr bp;
 
-	/* try to load block pointers with consistency check */
+	/*
+	 * try to load block pointers with consistency check;
+	 * errors are deliberately ignored, and we try again
+	 * later.
+	 */
 	bp = hd;
-	h0 = gefs_getblk(bp, 0);
+	h0 = gefs_getblk(bp, 0, &err);
 	bp.addr += Blksz;
-	h1 = gefs_getblk(bp, 0);
+	h1 = gefs_getblk(bp, 0, &err);
 
 	/* if neither head nor tail is consistent, we're hosed */
 	b = (h0 != nil) ? h0 : h1;
@@ -62,10 +67,12 @@ gefs_loadarena(Arena *a, Bptr hd)
 	/* otherwise, we could have crashed mid-pass, just load the blocks */
 	bp = hd;
 	if(h0 == nil)
-		h0 = gefs_getblk(bp, GBnochk);
+		if ((h0 = gefs_getblk(bp, GBnochk, &err)) == NULL)
+			return err;
 	bp.addr += Blksz;
 	if(h1 == nil)
-		h1 = gefs_getblk(bp, GBnochk);
+		if ((h1 = gefs_getblk(bp, GBnochk, &err)) == NULL)
+			return err;
 
 	unpackarena(a, b->data, Arenasz);
 	rw_init(&a->lk, IPL_NONE);
@@ -188,7 +195,7 @@ gefs_mount(struct mount *mp, const char *path, void *data,
 	char fname[MNAMELEN];
 	struct disklabel dl;
 	Blk *sb0, *sb1;
-	int ok1, ok2;
+	int ok1, ok2, err;
 	Mount *dump;
 	Arena *a;
 	int i, e;
@@ -252,8 +259,8 @@ gefs_mount(struct mount *mp, const char *path, void *data,
 
 	fs->snapmnt = dump;
 	fs->narena = 1;
-	sb0 = gefs_getblk(fs->sb0, GBnochk);
-	sb1 = gefs_getblk(fs->sb1, GBnochk);
+	sb0 = gefs_getblk(fs->sb0, GBnochk, &err);
+	sb1 = gefs_getblk(fs->sb1, GBnochk, &err);
 	if(sb0 == NULL || sb1 == NULL){
 		e = EINVAL;
 		goto error2;

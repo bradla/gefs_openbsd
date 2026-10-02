@@ -828,11 +828,10 @@ gefs_finalize(Blk *b)
 }
 
 Blk*
-gefs_getblk(Bptr bp, int flg)
+gefs_getblk(Bptr bp, int flg, int *err)
 {
 	struct buf *buf;
 	Blk *b;
-	int e;
 
 	if((b = gefs_cget(bp.addr)) != NULL)
 		return b;
@@ -840,12 +839,12 @@ gefs_getblk(Bptr bp, int flg)
 	 * this sucks a bit; we keep the pinned, until we drop it;
 	 * we're exclusive, but we don't need to be.
 	 */
-	if((e = bread(fs->dev, bp.addr/DEV_BSIZE, Blksz, &buf)) != 0)
+	if((*err = bread(fs->dev, bp.addr/DEV_BSIZE, Blksz, &buf)) != 0)
 		return nil;
 	b = emalloc(sizeof(Blk), 1);
 	b->ref = 1;
 	b->b = buf;
-	if(gefs_readblk(b, buf, bp, flg) != 0){
+	if((*err = gefs_readblk(b, buf, bp, flg)) != 0){
 		brelse(buf);
 		free(b, M_TEMP, sizeof(Blk));
 		return nil;

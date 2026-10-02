@@ -32,7 +32,7 @@ gefs_syncfs(void)
 	Arena *a;
 	Dlist *dl;
 	Tree *r;
-	int i;
+	int i, err;
 
 	rw_enter(&fs->synclk, RW_WRITE);
 //	if(waserror()){
@@ -57,7 +57,6 @@ gefs_syncfs(void)
          */
 	dl = emalloc(sizeof(Dlist), 1);
 	rw_enter(&fs->mutlk, RW_WRITE);
-//	epochstart(id);
 //	if(waserror()){
 //		free(dl);
 //		epochend(id);
@@ -99,8 +98,10 @@ gefs_syncfs(void)
 		gefs_logbarrier(a, agetv(&fs->qgen));
 		gefs_flushlog(a);
 
-		h0[i] = gefs_getblk(a->h0, 0);
-		h1[i] = gefs_getblk(a->h1, 0);
+		if ((h0[i] = gefs_getblk(a->h0, 0, &err)) == NULL)
+			goto Error;
+		if ((h1[i] = gefs_getblk(a->h1, 0, &err)) == NULL)
+			goto Error;
 		packarena(h0[i]->data, Blksz, a);
 		packarena(h1[i]->data, Blksz, a);
 		gefs_finalize(h0[i]);
@@ -112,14 +113,15 @@ gefs_syncfs(void)
 	}
 	assert(fs->snapdl.hd.addr == -1);
 	traceb("packsb.rb", fs->snap.bp);
-	sb0 = gefs_getblk(fs->sb0, GBnochk);
-	sb1 = gefs_getblk(fs->sb1, GBnochk);
+	if ((sb0 = gefs_getblk(fs->sb0, GBnochk, &err)) == NULL)
+		goto Error;
+	if ((sb1 = gefs_getblk(fs->sb1, GBnochk, &err)) == NULL)
+		goto Error;
 	packsb(sb0->data, Blksz, fs);
 	packsb(sb1->data, Blksz, fs);
 	gefs_finalize(sb0);
 	gefs_finalize(sb1);
 	fs->snap.dirty = 0;
-//	epochend(id);
 	rw_exit(&fs->mutlk);
 //	poperror();
 
@@ -177,6 +179,9 @@ gefs_syncfs(void)
 	tracem("synced");
 //	poperror();
 	return 0;
+Error:
+	rw_exit(&fs->mutlk);
+	return err;
 }
 
 void
@@ -239,26 +244,29 @@ gefs_snapfs(Amsg *a, int *err)
 	return r;
 }
 
-static void
+int
 gefs_freetree(Bptr rb, vlong pred)
 {
+	int i, err;
 	Bptr bp;
 	Blk *b;
 	Kvp kv;
-	int i;
 
-	b = gefs_getblk(rb, 0);
+	if ((b = gefs_getblk(rb, 0, &err)) == NULL)
+		return err;
 	if(b->type == Tpivot){
 		for(i = 0; i < b->nval; i++){
 			getval(b, i, &kv);
 			bp = unpackbp(kv.v.v, kv.v.nv);
-			gefs_freetree(bp, pred);	/* leak b on error() */
+			if ((err = gefs_freetree(bp, pred)) != 0)
+				return err;	/* leak b on error() */
 			gefs_epochclean();
 		}
 	}
 	if(rb.gen > pred)
 		gefs_freeblk(nil, b);
 	gefs_dropblk(b);
+	return 0;
 }
 
 /*
@@ -277,6 +285,7 @@ gefs_sweeptree(Tree *t)
 {
 	char pfx[1];
 	vlong gen;
+	int err;
 	Scan s;
 	Bptr bp;
 
@@ -285,15 +294,18 @@ gefs_sweeptree(Tree *t)
 	gen = (t->pred != -1) ? t->pred : t->base;
 	btenter(t, &s);
 	while(1){
-		if(!btnext(&s, &s.kv))
+		if(!btnext(&s, &s.kv, &err))
 			break;
 		bp = unpackbp(s.kv.v.v, s.kv.v.nv);
 		if(bp.gen > gen)
 			gefs_freebp(nil, bp);
 		gefs_epochclean();
 	}
+	if (err != 0)
+		panic("sweeptree");
 	btexit(&s);
-	gefs_freetree(t->bp, gen);
+	if (gefs_freetree(t->bp, gen) != 0)
+		panic("freetree");
 
 	if(gen != -1 && (t = gefs_opentree(gen)) != NULL){
 		if(t->nlbl == 0 && t->nref == 0)
@@ -439,9 +451,8 @@ Recover:
 			for(i = 0; i < fs->narena; i++){
 				for(bp = oldhd[i]; bp.addr != -1; bp = nb){
 					rw_enter(&fs->mutlk, RW_WRITE);
-					if ((b = gefs_getblk(bp, 0)) == NULL) {
+					if ((b = gefs_getblk(bp, 0, &err)) == NULL) {
 						rw_exit(&fs->mutlk);
-						err = EIO;
 						goto Syncout;
 					}
 					nb = b->logp;
