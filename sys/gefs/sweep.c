@@ -24,6 +24,13 @@
 #include "dat.h"
 #include "fns.h"
 
+void
+gefs_wrbarrier(void)
+{
+	tracev("barrier", agetv(&fs->qgen));
+	fs->qgen++;
+}
+
 int
 gefs_syncfs(void)
 {
@@ -46,7 +53,7 @@ gefs_syncfs(void)
 	 * Wait for data that we're syncing to hit disk
 	 */
 	tracem("flush1");
-//	wrbarrier();
+	gefs_wrbarrier();
 	/*
 	 * pass 0: Update all open snapshots, and
 	 *  pack the blocks we want to sync. Snap
@@ -133,7 +140,7 @@ gefs_syncfs(void)
 	tracem("arenas0");
 	for(i = 0; i < fs->narena; i++)
 		gefs_enqueue(h0[i]);
-//	wrbarrier();
+	gefs_wrbarrier();
 
 	/*
 	 * pass 2: sync superblock; we have a consistent
@@ -145,7 +152,7 @@ gefs_syncfs(void)
 	tracem("supers");
 	gefs_enqueue(sb0);
 	gefs_enqueue(sb1);
-//	wrbarrier();
+	gefs_wrbarrier();
 
 	/*
 	 * pass 3: sync block footers; if we crash here,

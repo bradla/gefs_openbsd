@@ -551,7 +551,7 @@ struct Gefs {
 	vlong	flag;
 	vlong	nextqid;	/* protected by mutlk */
 	vlong	nextgen;	/* protected by mutlk */
-	Avlong	qgen;
+	vlong	qgen;		/* protected by synclk */
 	Bptr	*arenabp;
 
 	/* superblocks */
