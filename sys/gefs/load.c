@@ -332,6 +332,10 @@ gefs_mount(struct mount *mp, const char *path, void *data,
 //	mp->mnt_data = (void *)fs;
 	mp->mnt_flag |= MNT_LOCAL;
 	mp->mnt_stat.f_iosize = Blksz;
+	strlcpy(mp->mnt_stat.f_mntonname, path,
+	    sizeof(mp->mnt_stat.f_mntonname));
+	strlcpy(mp->mnt_stat.f_mntfromname, fspec,
+	    sizeof(mp->mnt_stat.f_mntfromname));
 	gefs_dropblk(sb0);
 	gefs_dropblk(sb1);
 
