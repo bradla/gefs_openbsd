@@ -193,7 +193,7 @@ gefs_mount(struct mount *mp, const char *path, void *data,
 	struct vnode *devvp;
 	char fspec[MNAMELEN];
 	char fname[MNAMELEN];
-	struct disklabel dl;
+	struct partinfo pi;
 	Blk *sb0, *sb1;
 	int ok1, ok2, err;
 	Mount *dump;
@@ -235,10 +235,10 @@ gefs_mount(struct mount *mp, const char *path, void *data,
 	}
 	if((e = VOP_OPEN(devvp, FREAD|FWRITE, FSCRED, p)) != 0)
 		goto error;
-  	if((e = VOP_IOCTL(devvp, DIOCGDINFO, (caddr_t)&dl, FREAD, NOCRED, curproc)) != 0){
+  	if((e = VOP_IOCTL(devvp, DIOCGPART, (caddr_t)&pi, FREAD, NOCRED, curproc)) != 0){
 		goto error1;
 	}
-	eb =DL_GETDSIZE(&dl)*dl.d_secsize;
+	eb = DL_GETPSIZE(pi.part) * pi.disklab->d_secsize;
 	eb = eb - (eb%Blksz) - Blksz;
 	fs->sb0 = (Bptr){0, -1, -1};
 	fs->sb1 = (Bptr){eb, -1, -1};
