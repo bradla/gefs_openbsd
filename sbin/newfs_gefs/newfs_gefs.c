@@ -49,13 +49,14 @@
 
 #include "newfs.h"
 
-int	fd;
-int64_t	nextgen;
-int64_t firstblk;
-int	nalloc;
-int	narena;
-Arena	arenas[32];
-Bptr	arenabp[32];
+int	 fd;
+int64_t	 nextgen;
+int64_t  firstblk;
+int	 nalloc;
+int	 narena;
+Arena	 arenas[32];
+Bptr	 arenabp[32];
+char	*disktype = NULL;
 
 #define rotate_right(v, k)\
 	(((v) >> (k)) | ((v) << (64 - (k))))
@@ -67,6 +68,10 @@ Bptr	arenabp[32];
 	(*(uint16_t*)ptr)
 #define read_u8(ptr) \
 	(*(uint8_t*)ptr)
+
+struct disklabel *getdisklabel(const char *, int);
+struct partition *getpartition(int, const char *, char *[],
+    struct disklabel **);
 
 void
 syncblk(Blk *b)
@@ -475,6 +480,8 @@ usage(void)
 int
 main(int argc, char **argv)
 {
+	struct disklabel *dl;
+	struct partition *pt;
 	Blk *sb0, *sb1, *tb, *mb, *ab, *ub;
 	int64_t sz, asz, off;
 	Gefs fs;
@@ -485,28 +492,37 @@ main(int argc, char **argv)
 	int i, ch, Fflag;
 
 	Fflag = 0;
-	while ((ch = getopt(argc, argv, "F")) != -1){
+	while ((ch = getopt(argc, argv, "FT:")) != -1){
 		switch(ch){
 		case 'F':
 			Fflag = 1;
+			break;
+		case 'T':
+			disktype = optarg;
 			break;
 		default:
 			usage();
 		}
 	}
+	argc -= optind;
+	argv += optind;
 
-	if(argc == optind)
+	if(argc == 0)
 		usage();
-	if(Fflag)
-		fd = open(argv[optind], O_RDWR);
-	else
-		fd = opendev(argv[optind], O_RDWR, 0, &special);
-	if(fd == -1)
-		err(1, "open %s:", argv[0]);
-	if(fstat(fd, &sb) == -1)
-		err(1, "fstat %s:", argv[0]);
-	sz = sb.st_size;
+	if(Fflag) {
+		if ((fd = open(argv[0], O_RDWR)) == -1)
+			err(1, "open %s:", argv[0]);
+		if(fstat(fd, &sb) == -1)
+			err(1, "fstat %s:", argv[0]);
+		sz = sb.st_size;
+	} else {
+		if ((fd = opendev(argv[0], O_RDWR, 0, &special)) == -1)
+			err(1, "open %s:", argv[0]);
+		pt = getpartition(fd, special, argv, &dl);
+		sz = DL_GETPSIZE(pt) * dl->d_secsize;
+	}
 
+printf("%lld < 128 * %lu + %lu (%lu)\n", sz, MiB, Blksz, 128*MiB+Blksz);
 	printf("reaming %s\n", argv[0]);
 	if(sz < 128*MiB+Blksz)
 		err(1, "ream: disk too small");
@@ -623,3 +639,57 @@ main(int argc, char **argv)
 	syncblk(sb0);
 	syncblk(sb1);
 }
+
+struct disklabel *
+getdisklabel(const char *s, int fd)
+{
+	static struct disklabel lab;
+
+	if (ioctl(fd, DIOCGDINFO, (char *)&lab) == -1) {
+		if (disktype != NULL) {
+			struct disklabel *lp;
+
+			lp = getdiskbyname(disktype);
+			if (lp == NULL)
+				errx(EXIT_FAILURE, "%s: unknown disk type",
+				    disktype);
+			return (lp);
+		}
+		warn("ioctl (GDINFO)");
+		errx(EXIT_FAILURE,
+		    "%s: can't read disk label; disk type must be specified",
+		    s);
+	}
+	return (&lab);
+}
+
+struct partition *
+getpartition(int fd, const char *s, char *argv[], struct disklabel **dl)
+{
+	struct stat st;
+	const char *cp;
+	struct disklabel *lp;
+	struct partition *pp;
+
+	if (fstat(fd, &st) == -1)
+		err(EXIT_FAILURE, "%s", s);
+	if (S_ISBLK(st.st_mode))
+		errx(EXIT_FAILURE, "%s: block device", s);
+	if (!S_ISCHR(st.st_mode))
+		warnx("%s: not a character-special device", s);
+	if (*argv[0] == '\0')
+		errx(EXIT_FAILURE, "empty partition name supplied");
+	cp = argv[0] + strlen(argv[0]) - 1;
+	if (DL_PARTNAME2NUM(*cp) == -1 && !isdigit((unsigned char)*cp))
+		errx(EXIT_FAILURE, "%s: can't figure out file system partition", argv[0]);
+	lp = getdisklabel(s, fd);
+	if (isdigit((unsigned char)*cp))
+		pp = &lp->d_partitions[0];
+	else
+		pp = &lp->d_partitions[DL_PARTNAME2NUM(*cp)];
+	if (DL_GETPSIZE(pp) == 0) 
+		errx(EXIT_FAILURE, "%s: `%c' partition is unavailable", argv[0], *cp);
+	*dl = lp;
+	return pp;
+}
+
