@@ -17,7 +17,6 @@ typedef struct Gefs	Gefs;
 typedef struct Key	Key;
 typedef struct Kvp	Kvp;
 typedef struct Limbo	Limbo;
-typedef struct Mount	Mount;
 typedef struct Msg	Msg;
 typedef struct Qent	Qent;
 typedef struct Scan	Scan;

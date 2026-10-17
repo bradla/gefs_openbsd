@@ -510,10 +510,6 @@ main(int argc, char **argv)
 	printf("reaming %s\n", argv[0]);
 	if(sz < 128*MiB+Blksz)
 		err(1, "ream: disk too small");
-//	mnt = calloc(1, sizeof(Mount));
-//	aswapp(&mnt->root, mallocz(sizeof(Tree), 1));
-//	adm = calloc(1, sizeof(Mount));
-//	aswapp(&adm->root, mallocz(sizeof(Tree), 1));
 
 	sz = sz - sz%Blksz - 2*Blksz;
 	narena = (sz + 4096ULL*GiB - 1) / (4096ULL*GiB);
