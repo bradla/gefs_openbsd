@@ -195,7 +195,7 @@ gefs_mount(struct mount *mp, const char *path, void *data,
 	char fname[MNAMELEN];
 	struct partinfo pi;
 	Blk *sb0, *sb1;
-	int ok1, ok2, err;
+	int err;
 	Mount *dump;
 	Arena *a;
 	int i, e;
@@ -240,8 +240,6 @@ gefs_mount(struct mount *mp, const char *path, void *data,
 	}
 	eb = DL_GETPSIZE(pi.part) * pi.disklab->d_secsize;
 	eb = eb - (eb%Blksz) - Blksz;
-	fs->sb0 = (Bptr){0, -1, -1};
-	fs->sb1 = (Bptr){eb, -1, -1};
 
 	if((dump = malloc(sizeof(Mount), M_TEMP, M_WAITOK|M_ZERO)) == NULL)
 		return ENOMEM;
@@ -259,20 +257,38 @@ gefs_mount(struct mount *mp, const char *path, void *data,
 
 	fs->snapmnt = dump;
 	fs->narena = 1;
+	fs->sb0 = (Bptr){Blksz, -1, -1};
+	fs->sb1 = (Bptr){eb, -1, -1};
 	sb0 = gefs_getblk(fs->sb0, GBnochk, &err);
 	sb1 = gefs_getblk(fs->sb1, GBnochk, &err);
 	if(sb0 == NULL || sb1 == NULL){
 		e = EINVAL;
 		goto error2;
 	}
-	ok1 = gefs_unpacksb(fs, sb0->data, Blksz);
-	ok2 = gefs_unpacksb(fs, sb1->data, Blksz);
-	if(ok1 == -1)
-		printf("unable to load primary superblock\n");
-	if(ok2 == -1)
-		printf("unable to load secondary superblock\n");
-	if(ok1 == -1 && ok2 == -1){
-		printf("no valid superblock\n");
+	/*
+	 * To reserve room for dislabels, GEFS on OpenBSD
+	 * starts on block 1. GEFS on 9front doesn't need
+	 * to reserve this space, so it starts on block 0.
+	 * Try both so we can mount disks from both.
+	 */
+	if(memcmp(sb0->data, Version, 8) != 0){
+		gefs_dropblk(sb0);
+		fs->sb0.addr -= Blksz;
+		sb0 = gefs_getblk(fs->sb0, GBnochk, &err);
+		if(sb0 == NULL){
+			e = EINVAL;
+			goto error2;
+		}
+ 	}
+	if(memcmp(sb0->data, Version, 8) != 0 ||
+	    memcmp(sb1->data, Version, 8) != 0){
+		printf("unknown file system version %.8s %.8s", sb0->data, sb1->data);
+		e = EINVAL;
+		goto error2;
+	}
+	if(gefs_unpacksb(fs, sb0->data, Blksz) == -1 &&
+	    gefs_unpacksb(fs, sb1->data, Blksz) == -1){
+		printf("both superblocks failed to load\n");
 		e = EINVAL;
 		goto error2;
 	}
@@ -329,7 +345,7 @@ gefs_mount(struct mount *mp, const char *path, void *data,
 	printf("\tnextgen:\t%lld\n", fs->nextgen);
 	printf("\tblocksize:\t%lld\n", (vlong)Blksz);
 
-//	mp->mnt_data = (void *)fs;
+	mp->mnt_data = (void *)fs;
 	mp->mnt_flag |= MNT_LOCAL;
 	mp->mnt_stat.f_iosize = Blksz;
 	strlcpy(mp->mnt_stat.f_mntonname, path,

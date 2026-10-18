@@ -134,8 +134,9 @@ enum {
 	Qdev,
 };
 
-#define Zb (Bptr){-1, -1, -1}
-#define Tmfmt "YYYY.MM.DD[_]hh:mm:ss"
+#define Zb	(Bptr){-1, -1, -1}
+#define Tmfmt	"YYYY.MM.DD[_]hh:mm:ss"
+#define Version	"gefs9.00"
 
 /* internal errors */
 //#define Efs	(abort(), "fs broke")

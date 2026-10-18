@@ -522,19 +522,18 @@ main(int argc, char **argv)
 		sz = DL_GETPSIZE(pt) * dl->d_secsize;
 	}
 
-printf("%lld < 128 * %lu + %lu (%lu)\n", sz, MiB, Blksz, 128*MiB+Blksz);
 	printf("reaming %s\n", argv[0]);
 	if(sz < 128*MiB+Blksz)
 		err(1, "ream: disk too small");
 
-	sz = sz - sz%Blksz - 2*Blksz;
+	sz = sz - sz%Blksz - 3*Blksz;
 	narena = (sz + 4096ULL*GiB - 1) / (4096ULL*GiB);
 	if(narena < 8)
 		narena = 8;
 	if(narena >= nitems(arenas))
 		narena = 32;
 
-	off = Blksz;
+	off = 2*Blksz;
 	asz = sz/narena;
 	asz = asz - (asz % Blksz) - 2*Blksz;
 
@@ -546,7 +545,7 @@ printf("%lld < 128 * %lu + %lu (%lu)\n", sz, MiB, Blksz, 128*MiB+Blksz);
 	sb1 = cachepluck();
 	sb0->type = Tsuper;
 	sb1->type = Tsuper;
-	sb0->bp = (Bptr){0, -1, -1};
+	sb0->bp = (Bptr){Blksz, -1, -1};
 	sb1->bp = (Bptr){sz+Blksz, -1, -1};
 
 	fs.arenabp = arenabp;
