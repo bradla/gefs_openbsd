@@ -473,7 +473,7 @@ void
 usage(void)
 {
 	extern char *__progname;
-	fprintf(stderr, "usage: %s [-F] special-device\n", __progname);
+	fprintf(stderr, "usage: %s [-F] [-T type] special-device\n", __progname);
 	exit(1);
 }
 
