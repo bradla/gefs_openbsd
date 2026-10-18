@@ -76,6 +76,7 @@ struct partition *getpartition(int, const char *, char *[],
 void
 syncblk(Blk *b)
 {
+printf("pwrite (%llx,%llx,%llx)\n", b->bp.addr, b->bp.hash, b->bp.gen);
 	if((pwrite(fd, b->buf, Blksz, b->bp.addr)) != Blksz)
 		err(1, "write:");		
 }
@@ -546,7 +547,7 @@ main(int argc, char **argv)
 	sb0->type = Tsuper;
 	sb1->type = Tsuper;
 	sb0->bp = (Bptr){Blksz, -1, -1};
-	sb1->bp = (Bptr){sz+Blksz, -1, -1};
+	sb1->bp = (Bptr){sz+2*Blksz, -1, -1};
 
 	fs.arenabp = arenabp;
 	for(i = 0; i < narena; i++){
@@ -625,6 +626,8 @@ main(int argc, char **argv)
 		finalize(a->h1);
 		syncblk(a->h1);
 		fs.arenabp[i] = a->h0->bp;
+printf("%d: (%llx,%llx,%llx)\n", i, a->h0->bp.addr, a->h0->bp.hash, a->h0->bp.gen);
+printf("%d: (%llx,%llx,%llx)\n", i, a->h1->bp.addr, a->h1->bp.hash, a->h1->bp.gen);
 	}
 
 	/*
