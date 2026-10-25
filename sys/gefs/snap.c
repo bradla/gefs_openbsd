@@ -35,8 +35,8 @@ gefs_dlflush(Dlist *dl)
 	return 0;
 }
 
-static void
-dlcachedel(Dlist *dl, int hdel)
+void
+gefs_dlcachedel(Dlist *dl, int hdel)
 {
 	uint h;
 	Dlist *d, **p;
@@ -64,8 +64,8 @@ dlcachedel(Dlist *dl, int hdel)
 	dl->cprev = NULL;
 }
 
-static Dlist*
-dlcacheget(vlong gen, vlong bgen)
+Dlist*
+gefs_dlcacheget(vlong gen, vlong bgen)
 {
 	Dlist *dl;
 	uint h;
@@ -75,13 +75,13 @@ dlcacheget(vlong gen, vlong bgen)
 		if(dl->gen == gen && dl->bgen == bgen)
 			break;
 	if(dl != NULL)
-		dlcachedel(dl, 0);
+		gefs_dlcachedel(dl, 0);
 	return dl;
 }
 
 
-static Dlist*
-getdl(vlong gen, vlong bgen)
+Dlist*
+gefs_getdl(vlong gen, vlong bgen)
 {
 	char kbuf[Dlksz], kvbuf[Dlkvpsz];
 	Dlist *dl, **p;
@@ -90,7 +90,7 @@ getdl(vlong gen, vlong bgen)
 	Kvp kv;
 	Key k;
 
-	if((dl = dlcacheget(gen, bgen)) != NULL)
+	if((dl = gefs_dlcacheget(gen, bgen)) != NULL)
 		return dl;
 	dl = emalloc(sizeof(Dlist), 1);
 	fs->dlcount++;
@@ -130,12 +130,16 @@ gefs_putdl(Dlist *dl)
 {
 	Dlist *dt;
 
+	/*
+	 * gen==-1 indicates snapdl: cant' compare address
+	 * because the dlist struct may live on the stack.
+	 */
 	if(dl->gen == -1)
 		return 0;
-	dlcachedel(dl, 0);
+	gefs_dlcachedel(dl, 0);
 	while(fs->dlcount >= fs->dlcmax && (dt = fs->dltail) != NULL){
 		fs->dlcount--;
-		dlcachedel(dt, 1);
+		gefs_dlcachedel(dt, 1);
 		if (gefs_dlflush(dt) != 0) {
 			panic("dlflush");
 			return EIO;
@@ -155,7 +159,7 @@ gefs_putdl(Dlist *dl)
 }
 
 void
-gefs_freedl(Dlist *dl)
+gefs_freedl(Dlist *dl, int dofree)
 {
 //	Arena *a;
 	Qent qe;
@@ -169,15 +173,17 @@ gefs_freedl(Dlist *dl)
 	while(bp.addr != -1 && !done){
 		if ((b = gefs_getblk(bp, 0, &err)) == NULL)
 			panic("load dlist");
-		for(p = b->data; p != b->data+b->logsz; p += 8){
-			qe.op = Qfree;
-			qe.bp.addr = UNPACK64(p);
-			qe.bp.hash = -1;
-			qe.bp.gen = -1;
-			qe.b = NULL;
-//			a = getarena(qe.bp.addr);
-//			qput(a->sync, qe);
-			traceb("dlclear", qe.bp);
+		if(dofree){
+			for(p = b->data; p != b->data+b->logsz; p += 8){
+				qe.op = Qfree;
+				qe.bp.addr = UNPACK64(p);
+				qe.bp.hash = -1;
+				qe.bp.gen = -1;
+				qe.b = NULL;
+	//			a = getarena(qe.bp.addr);
+	//			qput(a->sync, qe);
+				traceb("dlclear", qe.bp);
+			}
 		}
 		done = (bp.addr == dl->tl.addr);
 		bp = b->logp;
@@ -216,6 +222,7 @@ gefs_splicedl(Dlist *d, Dlist *m)
 //		if(m->dirty){
 //			gefs_enqueue(m->ins);
 //			dropblk(m->ins);
+//			m->ins = nil;
 //		}
 		if ((b = gefs_getblk(d->tl, 0, &err)) == NULL)
 			panic("splice dlist");
@@ -241,8 +248,8 @@ gefs_mergedl(vlong merge, vlong gen, vlong bgen)
 	int err;
 
 	buf = malloc(2*Kvmax, M_TEMP, M_WAITOK|M_ZERO);
-	d = getdl(merge, bgen);
-	m = getdl(gen, bgen);
+	d = gefs_getdl(merge, bgen);
+	m = gefs_getdl(gen, bgen);
 	gefs_splicedl(d, m);
 	msg[0].op = Odelete;
 	dlist2kv(m, &msg[0].p, buf, Kvmax);
@@ -262,7 +269,7 @@ gefs_mergedl(vlong merge, vlong gen, vlong bgen)
  * commit.
  */
 int
-gefs_deferdl(vlong gen, vlong bgen)
+gefs_dropdl(vlong gen, vlong bgen, vlong succ)
 {
 	char *buf;
 	int err;
@@ -270,15 +277,26 @@ gefs_deferdl(vlong gen, vlong bgen)
 	Msg m;
 
 	buf = malloc(Kvmax, M_TEMP, M_WAITOK|M_ZERO);
-	d = getdl(gen, bgen);
+	d = gefs_getdl(gen, bgen);
 	m.op = Odelete;
 	dlist2kv(d, &m.p, buf, Kvmax);
 	err = gefs_btupsert(&fs->snap, &m, 1);
 	free(buf, M_TEMP, Kvmax);
 	assert(!d->dirty);
-	dlcachedel(d, 1);
+	gefs_dlcachedel(d, 1);
 	fs->dlcount--;
-	gefs_splicedl(&fs->snapdl, d);
+	/*
+	 * if we have no successor, it's the
+	 * job of sweeptree to free the block
+	 * contents, we just need to free the
+	 * deadlist blocks; these blocks are
+	 * not part of the tree, and observing
+	 * them is protected by mutlk.
+	 */
+	if(succ == -1)
+		gefs_splicedl(&fs->dropdl, d);
+	else
+		gefs_splicedl(&fs->snapdl, d);
 	free(d, M_TEMP, sizeof(Dlist));
 	return err;
 }
@@ -304,11 +322,8 @@ gefs_reclaimblocks(vlong gen, vlong succ, vlong prev)
 		if(succ != -1 && dl.bgen <= prev) {
 			if((err = gefs_mergedl(succ, dl.gen, dl.bgen)) != 0)
 				goto error;
-		} else if(dl.bgen <= prev) {
-			if ((err = gefs_mergedl(prev, dl.gen, dl.bgen)) != 0)
-				goto error;
 		} else {
-			if ((err = gefs_deferdl(dl.gen, dl.bgen)) != 0)
+			if ((err = gefs_dropdl(dl.gen, dl.bgen, succ)) != 0)
 				goto error;
 		}
 	}
@@ -327,8 +342,10 @@ error:
 			kv2dlist(&s.kv, &dl);
 			if(dl.bgen <= prev)
 				continue;
-			if (gefs_deferdl(dl.gen, dl.bgen) != 0)
-				goto error;
+			if((err = gefs_dropdl(dl.gen, dl.bgen, succ)) != 0){
+				btexit(&s);
+				return err;
+			}
 		}
 		btexit(&s);
 	}
@@ -667,7 +684,7 @@ gefs_killblk(Tree *t, Bptr bp)
 	if(t == &fs->snap)
 		dl = &fs->snapdl;
 	else if(bp.gen > t->base)
-		dl = getdl(t->memgen, bp.gen);
+		dl = gefs_getdl(t->memgen, bp.gen);
 	else
 		return 0;
 	if(!dl->dirty || Logspc - dl->logsz < Logslop){

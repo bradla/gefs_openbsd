@@ -257,6 +257,8 @@ gefs_mount(struct mount *mp, const char *path, void *data,
 
 	fs->snapmnt = dump;
 	fs->narena = 1;
+	fs->dropdl.hd = Zb;
+	fs->dropdl.tl = Zb;
 	fs->sb0 = (Bptr){Blksz, -1, -1};
 	fs->sb1 = (Bptr){eb, -1, -1};
 	sb0 = gefs_getblk(fs->sb0, GBnochk, &err);

@@ -70,7 +70,7 @@ int	gefs_vget(struct mount*, ino_t, struct vnode**);
 Tree*	gefs_updatesnap(Tree*, char*, int);
 int	gefs_tagsnap(Tree*, char*, int);
 int	gefs_delsnap(Tree*, vlong, char*, int*);
-void	gefs_freedl(Dlist*);
+void	gefs_freedl(Dlist*, int);
 Tree*	gefs_opentree(vlong);
 Tree*	gefs_opensnap(char*, int*);
 void	gefs_closesnap(Tree*);

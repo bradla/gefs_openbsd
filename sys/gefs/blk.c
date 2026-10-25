@@ -1043,7 +1043,7 @@ Again:
 			break;
 		case DFdlist:
 			dl = (Dlist*)p;
-			gefs_freedl(dl);
+			gefs_freedl(dl, 1);
 			free(dl, M_TEMP, sizeof(Dlist));
 			break;
 		default:

@@ -37,7 +37,7 @@ gefs_syncfs(void)
 	Mount *mnt;
 	Blk **h0, **h1, *sb0, *sb1;
 	Arena *a;
-	Dlist *dl;
+	Dlist *sdl, ddl;
 	Tree *r;
 	int i, err;
 
@@ -62,10 +62,10 @@ gefs_syncfs(void)
 	 *  have hit disk; once they're on disk, we
 	 *  can take a consistent snapshot.
          */
-	dl = emalloc(sizeof(Dlist), 1);
+	sdl = emalloc(sizeof(Dlist), 1);
 	rw_enter(&fs->mutlk, RW_WRITE);
 //	if(waserror()){
-//		free(dl);
+//		free(sdl);
 //		epochend(id);
 //		atomic_add_int_nv(&fs->rdonly, 1);
 //		rw_exit(&fs->mutlk);
@@ -84,12 +84,16 @@ gefs_syncfs(void)
 	 * dlist; the snap tree will not change from here.
 	 */
 	gefs_dlsync();
-	*dl = fs->snapdl;
+	*sdl = fs->snapdl;
+	ddl = fs->dropdl;
 	fs->snapdl.hd = Zb;
 	fs->snapdl.tl = Zb;
 	fs->snapdl.logsz = 0;
 	fs->snapdl.dirty = 0;
-	traceb("syncdl.dl", dl->hd);
+	fs->dropdl.hd = Zb;
+	fs->dropdl.tl = Zb;
+	traceb("syncdl.dl", sdl->hd);
+	traceb("dropdl.dl", ddl->hd);
 	traceb("syncdl.rb", fs->snap.bp);
 	h0 = malloc(fs->narena * sizeof(Blk*), M_TEMP, M_WAITOK);
 	h1 = malloc(fs->narena * sizeof(Blk*), M_TEMP, M_WAITOK);
@@ -181,7 +185,8 @@ gefs_syncfs(void)
 	 */
 	tracem("snapdl");
 //	wrwait();
-	gefs_limbo(DFdlist, &dl->limbo);
+	gefs_freedl(&ddl, 0);
+	gefs_limbo(DFdlist, &sdl->limbo);
 	rw_exit(&fs->synclk);
 	tracem("synced");
 //	poperror();
