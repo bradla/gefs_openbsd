@@ -543,6 +543,9 @@ struct Trace {
  * Shadows the superblock contents.
  */
 struct Gefs {
+	Gefs	*next;
+	int	ref;
+
 	int	blksz;
 	int	bufspc;
 	Tree	snap;
@@ -702,6 +705,7 @@ struct Cron {
 struct Mount {
 	Limbo	lhd;
 	struct rwlock lk;
+	Gefs	*fs;
 	Mount	*next;
 	Along	ref;
 	vlong	gen;

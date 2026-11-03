@@ -203,6 +203,7 @@ struct msdosfs_args {
  */
 struct gefs_args {
 	char	*fspec;			/* block special device to mount */
+	char	*aname;			/* attach name */
 	struct	export_args export_info;/* network export information */
 };
 

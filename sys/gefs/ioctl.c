@@ -268,10 +268,15 @@ int
 gefs_ioctl(void *p)
 {
 	struct vop_ioctl_args *ap = p;
+	struct vnode *vp = ap->a_vp;
 	struct gefs_snap *gs;
 	struct gefs_retain *gr;
 	int v, err, res;
+	Mount *mnt;
+	Gefs *fs;
 
+	mnt = vp->v_mount->mnt_data;
+	fs = mnt->fs;
 	res = -1;
 	rw_enter(&fs->mutlk, RW_WRITE);
 	switch(ap->a_command){

@@ -1,14 +1,3 @@
-extern Gefs*	fs;
-extern int	debug;
-extern int	permissive;
-extern char*	reamuser;
-extern Errctx**	errctx;
-extern Blk*	blkbuf;
-extern int	noneid;
-extern int	nogroupid;
-extern int	admid;
-extern int	fuzzonly;
-extern ulong	fuzzseed;
 extern const struct vops gefs_vops;
 
 #define	UNPACK8(p)	(((uchar*)(p))[0])
@@ -28,14 +17,14 @@ extern const struct vops gefs_vops;
 
 #define	emalloc(sz, zero)	malloc((sz), M_TEMP, M_WAITOK | ((zero) ? M_ZERO : 0))
 
-Blk*	gefs_newdblk(Tree*, vlong, int);
-Blk*	gefs_newblk(Tree*, int);
-Blk*	gefs_dupblk(Tree*, Blk*);
-Blk*	gefs_getroot(Tree*, int*, int*);
-Blk*	gefs_getblk(Bptr, int, int*);
+Blk*	gefs_newdblk(Gefs*, Tree*, vlong, int);
+Blk*	gefs_newblk(Gefs*, Tree*, int);
+Blk*	gefs_dupblk(Gefs*, Tree*, Blk*);
+Blk*	gefs_getroot(Gefs*, Tree*, int*, int*);
+Blk*	gefs_getblk(Gefs*, Bptr, int, int*);
 Blk*	gefs_holdblk(Blk*);
-void	gefs_dropblk(Blk*);
-int	gefs_rawio(Blk*, int);
+void	gefs_dropblk(Gefs*, Blk*);
+int	gefs_rawio(Gefs*, Blk*, int);
 
 void	lrutop(Blk*);
 void	lrubot(Blk*);
@@ -44,58 +33,52 @@ void	qinit(Syncq*);
 void	gefs_qput(Syncq*, Qent);
 
 Arena*	getarena(vlong);
-void	gefs_syncblk(Blk*);
-void	gefs_enqueue(Blk*);
-void	gefs_epochstart(void);
-void	gefs_epochend(void);
-int	gefs_epochclean(void);
-void	gefs_limbo(int op, Limbo*);
-void	gefs_freeblk(Tree*, Blk*);
-void	gefs_freebp(Tree*, Bptr);
-int	gefs_logbarrier(Arena *, vlong);
-int	gefs_killblk(Tree*, Bptr);
+void	gefs_syncblk(Gefs*, Blk*);
+void	gefs_enqueue(Gefs*, Blk*);
+void	gefs_epochstart(Gefs*);
+void	gefs_epochend(Gefs*);
+int	gefs_epochclean(Gefs*);
+void	gefs_limbo(Gefs*, int op, Limbo*);
+void	gefs_freeblk(Gefs*, Tree*, Blk*);
+void	gefs_freebp(Gefs*, Tree*, Bptr);
+int	gefs_logbarrier(Gefs*, Arena *, vlong);
+int	gefs_killblk(Gefs*, Tree*, Bptr);
 ushort	gefs_blkfill(Blk*);
 uvlong	gefs_blkhash(Blk*);
 uvlong	gefs_bufhash(void*, size_t);
 u32int	gefs_ihash(uvlong);
 void	gefs_finalize(Blk*);
 int	gefs_sync(struct mount *, int, int, struct ucred *, struct proc *);
-Mount*	gefs_getmount(char*);
-void	gefs_clunkmount(Mount*);
+Mount*	gefs_getmount(Gefs*, char*);
+int	gefs_clunkmount(Mount*);
 Dent*	gefs_getdent(Mount*, vlong, Xdir*);
 void	gefs_clunkdent(Mount*, Dent*);
 void	gefs_touch(Dent*, Msg*);
 int	gefs_vget(struct mount*, ino_t, struct vnode**);
 int	gefs_ioctl(void*);
 
-Tree*	gefs_updatesnap(Tree*, char*, int);
-int	gefs_tagsnap(Tree*, char*, int);
-int	gefs_delsnap(Tree*, vlong, char*, int*);
-void	gefs_freedl(Dlist*, int);
-Tree*	gefs_opentree(vlong);
-Tree*	gefs_opensnap(char*, int*);
-void	gefs_closesnap(Tree*);
-void	reamfs(char*);
-void	growfs(char*);
-int	gefs_loadarena(Arena*, Bptr);
-void	loadfs(char*);
-void	gefs_loadlog(Arena*, Bptr);
-void	gefs_flushlog(Arena*);
-int	scandead(Dlist*, int, void(*)(Bptr, void*), void*);
-int	endfs(void);
-int	gefs_compresslog(Arena*);
-void	gefs_dlsync(void);
-void	setval(Blk*, Kvp*);
+Tree*	gefs_updatesnap(Gefs*, Tree*, char*, int);
+int	gefs_tagsnap(Gefs*, Tree*, char*, int);
+int	gefs_delsnap(Gefs*, Tree*, vlong, char*, int*);
+void	gefs_freedl(Gefs*, Dlist*, int);
+Tree*	gefs_opentree(Gefs*, vlong);
+Tree*	gefs_opensnap(Gefs*, char*, int*);
+void	gefs_closesnap(Gefs*, Tree*);
+void	gefs_loadlog(Gefs*, Arena*, Bptr);
+void	gefs_flushlog(Gefs*, Arena*);
+int	gefs_compresslog(Gefs*, Arena*);
+void	gefs_dlsync(Gefs*);
+void	gefs_setval(Blk*, Kvp*);
 
 Conn*	newconn(int, int, int);
 void	putconn(Conn*);
 int	gefs_upsert(Mount*, Msg*, int);
-int	gefs_btupsert(Tree*, Msg*, int);
-int	btlookup(Tree*, Key*, Kvp*, char*, int);
-void	btnewscan(Scan*, char*, int);
-int	btenter(Tree*, Scan*);
-int	btnext(Scan*, Kvp*, int*);
-void	btexit(Scan*);
+int	gefs_btupsert(Gefs*, Tree*, Msg*, int);
+int	gefs_btlookup(Gefs*, Tree*, Key*, Kvp*, char*, int);
+void	gefs_btnewscan(Scan*, char*, int);
+int	gefs_btenter(Gefs*, Tree*, Scan*);
+int	gefs_btnext(Gefs*, Scan*, Kvp*, int*);
+void	gefs_btexit(Gefs*, Scan*);
 
 int	gefs_checkflag(Blk *b, int, int);
 void	gefs_setflag(Blk *b, int, int);
@@ -118,8 +101,8 @@ void	gefs_dump_kvp(Kvp*, int);
 void	gefs_dump_key(Key*);
 void	gefs_dump_arange(Arange*);
 void	gefs_dump_qid(Qid);
-void	gefs_dump_blk(Blk*, char*, int);
-void	gefs_dump_bp(Bptr, int);
+void	gefs_dump_blk(Gefs*, Blk*, char*, int);
+void	gefs_dump_bp(Gefs*, Bptr, int);
 void	gefs_dump_treeroot(Tree*);
 int	checkfs(int);
 
@@ -187,7 +170,7 @@ void	runread(int, void*);
 void	runcons(int, void*);
 void	runtasks(int, void*);
 void	runsync(int, void*);
-int	gefs_syncfs(void);
+int	gefs_syncfs(Gefs*);
 void	gefs_sweep(void*);
 void	runsnap(int, void*);
 
@@ -201,7 +184,7 @@ void	fzwrite(int, void*);
 void	fzscan(int, void*);
 
 /* debug prints */
-void	gefs_rshowblk(Blk*, int, int);
+void	gefs_rshowblk(Gefs*fs, Blk*, int, int);
 
 /* vnops */
 int	gefs_allocvp(struct mount*, struct vnode**, vlong);

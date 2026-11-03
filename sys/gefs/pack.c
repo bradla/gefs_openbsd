@@ -507,7 +507,7 @@ gefs_unpacksb(Gefs *fi, char *p0, int sz)
 	fi->nextqid = UNPACK64(p);		p += 8;
 	fi->nextgen = UNPACK64(p);		p += 8;
 	qgen = UNPACK64(p);			p += 8;
-	fs->qgen = qgen;
+	fi->qgen = qgen;
 
 	fi->arenabp = emalloc(fi->narena * sizeof(Bptr), 0);
 	for(i = 0; i < fi->narena; i++){
