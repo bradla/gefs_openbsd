@@ -398,12 +398,32 @@ gefs_unmount(struct mount *mp, int mntflags, struct proc *p)
 int
 gefs_statfs(struct mount *mp, struct statfs *sbp, struct proc *p)
 {
-	printf("gefs_statfs\n");
+	Mount *mnt = mp->mnt_data;
+	Gefs *fs = mnt->fs;
+	Arena *a;
+	vlong size, used, resv, avail;
+	int i;
+
+	size = used = resv = 0;
+	for(i = 0; i < fs->narena; i++){
+		a = &fs->arenas[i];
+		rw_enter(&a->lk, RW_READ);
+		size += a->size;
+		used += a->used;
+		resv += a->reserve;
+		rw_exit(&a->lk);
+	}
+	if(used > size)
+		used = size;
+	avail = size - used - resv;
+	if(avail < 0)
+		avail = 0;
+
 	sbp->f_bsize = Blksz;
 	sbp->f_iosize = Blksz;
-	sbp->f_blocks = 0;
-	sbp->f_bfree = 0;
-	sbp->f_bavail = 0;
+	sbp->f_blocks = size / Blksz;
+	sbp->f_bfree = (size - used) / Blksz;
+	sbp->f_bavail = avail / Blksz;	/* what non-reserve writes can use */
 	sbp->f_files = 0;
 	sbp->f_ffree = 0;
 	sbp->f_favail = 0;

@@ -142,6 +142,12 @@ gefs_readblk(Gefs *fs, Blk *b, struct buf *buf, Bptr bp, int flg)
 	b->type = (flg&GBraw) ? Tdat : UNPACK16(b->b->b_data+0);
 	switch(b->type){
 	default:
+		if(flg & GBnochk){
+			/* probing (at mount): not a gefs block, fail softly */
+			printf("gefs: block @%llx has unknown type %d, not gefs?\n",
+			    bp.addr, b->type);
+			return EINVAL;
+		}
 		gefs_broke("invalid block type %d @%llx", b->type, bp.addr);
 		break;
 	case Tdat:
