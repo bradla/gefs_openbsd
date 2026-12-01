@@ -107,6 +107,7 @@ enum {
 	Kconf,	/* name[] => value[] */
 
 	Khref,	/* qid[8] => refs[8] 			hardlink refs */
+	Kino, /* add hardlink stuff */
 };
 
 enum {
@@ -677,16 +678,19 @@ struct Xdir {
 struct Dent {
 	struct rwlock lk;
 	Key	k;
+	Key mk;
 	Xdir	d;
 	Dent	*next;
 	char	truncrz;
 	vlong	up;
 	Along	ref;
+	vlong	nlink;		/* from Khref; 1 when not linked */
 	char	gone;
 	char	trunc;
 	/* XXX: sucks, should really be on the fd */
 	Scan	*scan;	/* in progres scan */
-
+	char	mkbuf[9];	/* Kino key: 1 type byte + 8-byte qid */
+	
 	union {
 		char	buf[Maxent];
 		void	*auth;

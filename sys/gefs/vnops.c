@@ -122,6 +122,8 @@ gefs_getdent(Mount *mnt, vlong pqid, Xdir *d)
 	e = packdkey(de->buf, sizeof(de->buf), pqid, d->name, strlen(d->name));
 	de->k.k = de->buf;
 	de->k.nk = e - de->buf;
+	de->mk = de->k;		/* not linked: metadata lives in the name entry */
+	de->nlink = 1;
 	de->d.name = de->buf + 11;
 	de->next = mnt->dtab[h];
 	rw_init(&de->lk, IPL_NONE);
@@ -260,6 +262,41 @@ gefs_findparent(Gefs *fs, Tree *t, vlong up, vlong *qpath, char **name, char *bu
 	if(gefs_btlookup(fs, t, &k, &kv, buf, nbuf) != 0)
 		return ENOENT;
 	*name = unpackdkey(kv.v.v, kv.v.nv, qpath);
+	return 0;
+}
+
+/*
+ * If de names a hard-linked file, load the shared metadata (Kino)
+ * and the link count (Khref) into it. Caller holds de->lk for writing.
+ */
+int
+gefs_loadino(Gefs *fs, Tree *t, Dent *de)
+{
+	char *p, kbuf[9], vbuf[Kvmax];
+	Kvp kv;
+	Key k;
+
+	if(!(de->d.flag & GEFS_FREFCNT))
+		return 0;			/* not linked: nothing to do */
+
+	/* metadata key: this is the snippet you asked about */
+	p = packino(de->mkbuf, sizeof(de->mkbuf), de->d.qid.path);
+	de->mk.k = de->mkbuf;
+	de->mk.nk = p - de->mkbuf;
+
+	if(gefs_btlookup(fs, t, &de->mk, &kv, vbuf, sizeof(vbuf)) != 0)
+		return EIO;			/* flag set but no Kino: corrupt */
+	unpackdval(kv.v.v, kv.v.nv, &de->d);	/* Kino key has no name */
+	de->d.name = de->buf + 11;
+
+	/* link count */
+	kbuf[0] = Khref;
+	PACK64(kbuf+1, de->d.qid.path);
+	k.k = kbuf;
+	k.nk = 9;
+	if(gefs_btlookup(fs, t, &k, &kv, vbuf, sizeof(vbuf)) != 0)
+		return EIO;
+	de->nlink = UNPACK64(kv.v.v);
 	return 0;
 }
 
@@ -409,7 +446,14 @@ gefs_lookup(void *v)
 //	rw_enter(&f->lk, RW_READ);
 //	gefs_clunkdent(f->mnt, f->dent);
 //	gefs_clunkdent(f->mnt, f->dir);
-	if((err = VFS_VGET(dvp->v_mount, d.qid.path, vpp)) != 0){
+	rw_enter(&dent->lk, RW_WRITE);		
+	err = gefs_loadino(fs, t, dent);		
+	rw_exit(&dent->lk);				
+	if(err != 0){					
+		gefs_clunkdent(mnt, dent);
+		goto Out;
+	}
+	if((err = VFS_VGET(dvp->v_mount, d.qid.path, vpp)) != 0){	/* restored */
 		gefs_clunkdent(mnt, dent);
 		*vpp = nil;
 		goto Out;
@@ -425,6 +469,14 @@ gefs_lookup(void *v)
 		(*vpp)->v_type = VREG;
 	if(!(cnp->cn_flags&LOCKPARENT)||!(cnp->cn_flags&ISLASTCN))
 		VOP_UNLOCK(dvp);
+	/*
+	 * remove/rmdir build the name key from cn_nameptr (links share
+	 * the Dent, so dent->k may be another name). Without SAVENAME,
+	 * namei frees the pathname buffer before VOP_REMOVE runs.
+	 * gefs_remove/gefs_rmdir free it. Same as tmpfs_lookup.
+	 */
+	if(cnp->cn_nameiop == DELETE && (cnp->cn_flags & ISLASTCN))
+		cnp->cn_flags |= SAVENAME;
 	err = 0;
 Out:
 	gefs_epochend(fs);
@@ -764,6 +816,7 @@ gefs_mkdir(void *v)
 	err = gefs_create1(dvp, vpp, cnp, vap, GEFS_QTDIR, 0, 0, 0, VNOVAL);
 	rw_exit(&fs->mutlk);
 	gefs_epochclean(fs);
+	vput(dvp);				/* new: VOP_MKDIR releases dvp */
 	return err;
 }
 
@@ -790,6 +843,7 @@ gefs_symlink(void *v)
 	gefs_epochclean(fs);
 	if(*vpp != NULL)
 		vput(*vpp);
+	vput(dvp);				/* new: VOP_SYMLINK releases dvp */
 	return err;
 }
 
@@ -828,18 +882,19 @@ gefs_readlink(void *v)
 }
 
 int
-gefs_remove1(struct vnode *dvp, struct vnode *vp)
+gefs_remove1(struct vnode *dvp, struct vnode *vp, struct componentname *cnp)
 {
 //	char *e;
-	char *buf;
-	int nm, err;
-	Msg mb[3];
+	char *buf, nkbuf[Maxent], hkbuf[9], hvbuf[8];
+	int nm, err, last;
+	Msg mb[5];
 	Mount *mnt;
 	Gefs *fs;
 	Amsg *am;
 	Dent *dent;
 	Tree *t;
 	Kvp kv;
+	Key nk;		/* the name being removed (not dent->k: links share the Dent) */
 
 	dent = vp->v_data;
 	mnt = vp->v_mount->mnt_data;
@@ -848,6 +903,8 @@ gefs_remove1(struct vnode *dvp, struct vnode *vp)
 	nm = 0;
 	am = NULL;
 	buf = malloc(Kvmax, M_TEMP, M_WAITOK|M_ZERO);
+	dkey(&nk, ((Dent*)dvp->v_data)->d.qid.path,
+	    cnp->cn_nameptr, cnp->cn_namelen, nkbuf, sizeof(nkbuf));
 	rw_enter(&fs->mutlk, RW_WRITE);
 	if(atomic_load_int(&fs->rdonly)) {
 		err = EROFS;
@@ -873,7 +930,7 @@ gefs_remove1(struct vnode *dvp, struct vnode *vp)
 	 * this means we can theoretically get some deletions
 	 * of files that are already gone.
 	 */
-	if((err = gefs_btlookup(fs, t, &dent->k, &kv, buf, Kvmax)) != 0)
+	if((err = gefs_btlookup(fs, t, &nk, &kv, buf, Kvmax)) != 0)
 		goto Error1;
 //	if((err = candelete(f)) != nil)
 //		goto Error1;
@@ -885,8 +942,11 @@ gefs_remove1(struct vnode *dvp, struct vnode *vp)
 //	gefs_freeamsg(*ao);
 	am = nil;
 
+	/* last name of the file? only then is its data freed */
+	last = !((dent->d.flag & GEFS_FREFCNT) && dent->nlink > 1);
+
 	mb[nm].op = Odelete;
-	mb[nm].p.k = dent->k;
+	mb[nm].p.k = nk;
 	mb[nm].p.v.v = nil;
 	mb[nm].p.v.nv = 0;
 	nm++;
@@ -898,7 +958,34 @@ gefs_remove1(struct vnode *dvp, struct vnode *vp)
 		mb[nm].p.v.v = nil;
 		mb[nm].p.v.nv = 0;
 		nm++;
+	}else if(!last){
+		/* other names remain: drop one reference, keep the data */
+		hkbuf[0] = Khref;
+		PACK64(hkbuf+1, dent->d.qid.path);
+		PACK64(hvbuf, dent->nlink - 1);
+		mb[nm].op = Oinsert;
+		mb[nm].p.k.k = hkbuf;
+		mb[nm].p.k.nk = sizeof(hkbuf);
+		mb[nm].p.v.v = hvbuf;
+		mb[nm].p.v.nv = sizeof(hvbuf);
+		nm++;
 	}else{
+		if(dent->d.flag & GEFS_FREFCNT){
+			/* last name of a linked file: drop Kino and Khref too */
+			mb[nm].op = Odelete;
+			mb[nm].p.k = dent->mk;
+			mb[nm].p.v.v = nil;
+			mb[nm].p.v.nv = 0;
+			nm++;
+			hkbuf[0] = Khref;
+			PACK64(hkbuf+1, dent->d.qid.path);
+			mb[nm].op = Odelete;
+			mb[nm].p.k.k = hkbuf;
+			mb[nm].p.k.nk = sizeof(hkbuf);
+			mb[nm].p.v.v = nil;
+			mb[nm].p.v.nv = 0;
+			nm++;
+		}
 		am = emalloc(sizeof(Amsg), 1);
 		atomic_add_int_nv(&mnt->ref, 1);
 		am->op = AOclear;
@@ -912,7 +999,10 @@ gefs_remove1(struct vnode *dvp, struct vnode *vp)
 	assert(nm <= nelem(mb));
 	if ((err = gefs_upsert(mnt, mb, nm)) != 0)
 		goto Error1;
-	dent->gone = 1;
+	if(last)
+		dent->gone = 1;
+	else
+		dent->nlink--;
 	rw_exit(&dent->lk);
 	rw_exit(&fs->mutlk);
 	gefs_epochclean(fs);
@@ -934,14 +1024,153 @@ int
 gefs_remove(void *v)
 {
 	struct vop_remove_args *ap = v;
-	return gefs_remove1(ap->a_dvp, ap->a_vp);
+	struct componentname *cnp = ap->a_cnp;
+	int err;
+
+	err = gefs_remove1(ap->a_dvp, ap->a_vp, cnp);
+	/* kept by SAVENAME in gefs_lookup; ours to free (as tmpfs_remove) */
+	if((cnp->cn_flags & (HASBUF|SAVESTART)) == HASBUF)
+		pool_put(&namei_pool, cnp->cn_pnbuf);
+	return err;
 }
 
 int
 gefs_rmdir(void *v)
 {
 	struct vop_rmdir_args *ap = v;
-	return gefs_remove1(ap->a_dvp, ap->a_vp);
+	int err;
+
+	err = gefs_remove1(ap->a_dvp, ap->a_vp, ap->a_cnp);		/* gefs_rmdir */
+	/* kept by SAVENAME in gefs_lookup; ours to free (as tmpfs_rmdir) */
+	if((ap->a_cnp->cn_flags & (HASBUF|SAVESTART)) == HASBUF)
+		pool_put(&namei_pool, ap->a_cnp->cn_pnbuf);
+	vput(ap->a_dvp);			/* new: VOP_RMDIR releases both */
+	vput(ap->a_vp);
+	return err;
+}
+
+/*
+ * VOP_LINK: add the name cnp in dvp for the file vp.
+ * On the first link the file's metadata moves into a shared Kino
+ * record and every name entry is flagged GEFS_FREFCNT; Khref holds
+ * the link count.
+ * Contract (see ufs_link): dvp arrives locked and is vput here.
+ */
+int
+gefs_link(void *v)
+{
+	struct vop_link_args *ap = v;
+	struct vnode *dvp = ap->a_dvp;
+	struct vnode *vp = ap->a_vp;
+	struct componentname *cnp = ap->a_cnp;
+	char *buf, *obuf, *nbuf, *ibuf, *p;
+	char name[Keymax], hkbuf[9], hvbuf[8];
+	Dent *de, *pde;
+	Mount *mnt;
+	Gefs *fs;
+	Msg mb[5];
+	Xdir n;
+	int nm, err, first;
+
+	if(dvp != vp && (err = vn_lock(vp, LK_EXCLUSIVE)) != 0){
+		VOP_ABORTOP(dvp, cnp);
+		vput(dvp);
+		return err;
+	}
+	de = vp->v_data;
+	pde = dvp->v_data;
+	mnt = vp->v_mount->mnt_data;
+	fs = mnt->fs;
+	buf = malloc(3*Kvmax, M_TEMP, M_WAITOK);
+	obuf = buf;			/* old name entry, re-flagged */
+	nbuf = buf + Kvmax;		/* new name entry */
+	ibuf = buf + 2*Kvmax;		/* Kino value */
+	snprintf(name, sizeof(name), "%.*s", (int)cnp->cn_namelen, cnp->cn_nameptr);
+
+	rw_enter(&fs->mutlk, RW_WRITE);
+	if(atomic_load_int(&fs->rdonly)){
+		err = EROFS;
+		goto Error0;
+	}
+	rw_enter(&de->lk, RW_WRITE);
+	if(de->gone){
+		err = ENOENT;
+		goto Error1;
+	}
+	if(de->d.qid.type & GEFS_QTDIR){
+		err = EPERM;		/* sys_linkat checks too */
+		goto Error1;
+	}
+	if(de->nlink >= LINK_MAX){
+		err = EMLINK;
+		goto Error1;
+	}
+
+	first = !(de->d.flag & GEFS_FREFCNT);
+	n = de->d;
+	n.flag |= GEFS_FREFCNT;
+	nm = 0;
+
+	if(first){
+		/* existing name: same entry, now flagged "metadata is in Kino" */
+		mb[nm].op = Oinsert;
+		dir2kv(de->up, &n, &mb[nm].p, obuf, Kvmax);
+		nm++;
+
+		/* Kino: qid -> the file's metadata */
+		p = packino(de->mkbuf, sizeof(de->mkbuf), n.qid.path);
+		mb[nm].op = Oinsert;
+		mb[nm].p.k.k = de->mkbuf;
+		mb[nm].p.k.nk = p - de->mkbuf;
+		mb[nm].p.v.v = ibuf;
+		mb[nm].p.v.nv = packdval(ibuf, Kvmax, &n) - ibuf;
+		nm++;
+	}
+
+	/* Khref: qid -> link count */
+	hkbuf[0] = Khref;
+	PACK64(hkbuf+1, n.qid.path);
+	PACK64(hvbuf, de->nlink + 1);
+	mb[nm].op = Oinsert;
+	mb[nm].p.k.k = hkbuf;
+	mb[nm].p.k.nk = sizeof(hkbuf);
+	mb[nm].p.v.v = hvbuf;
+	mb[nm].p.v.nv = sizeof(hvbuf);
+	nm++;
+
+	/* the new name */
+	n.name = name;
+	mb[nm].op = Oinsert;
+	dir2kv(pde->d.qid.path, &n, &mb[nm].p, nbuf, Kvmax);
+	nm++;
+
+	gefs_touch(pde, &mb[nm++]);		/* directory changed */
+	assert(nm <= nelem(mb));
+	if((err = gefs_upsert(mnt, mb, nm)) != 0)
+		goto Error1;
+
+	/* committed: update the in-memory copy to match */
+	de->d.flag |= GEFS_FREFCNT;
+	if(first){
+		de->mk.k = de->mkbuf;
+		de->mk.nk = sizeof(de->mkbuf);	/* 9: type + qid */
+	}
+	de->nlink++;
+Error1:
+	rw_exit(&de->lk);
+Error0:
+	rw_exit(&fs->mutlk);
+	gefs_epochclean(fs);
+	free(buf, M_TEMP, 3*Kvmax);
+	if(err == 0){
+		VN_KNOTE(vp, NOTE_LINK);
+		VN_KNOTE(dvp, NOTE_WRITE);
+	}
+	pool_put(&namei_pool, cnp->cn_pnbuf);
+	if(dvp != vp)
+		VOP_UNLOCK(vp);
+	vput(dvp);
+	return err;
 }
 
 int
@@ -1102,7 +1331,7 @@ gefs_write(void *v)
 
 	p = sbuf;
 	kv[i].op = Owstat;
-	kv[i].p.k = de->k;
+	kv[i].p.k = de->mk;	/* metadata key: == k unless hard-linked */
 	*p++ = 0;
 	if(o > de->d.length){ 
 		sbuf[0] |= Owsize;
@@ -1160,6 +1389,7 @@ gefs_getattr(void *v)
 	rw_enter(&dent->lk, RW_READ);
 	vattr_null(vap);
 	dir2statbuf(&dent->d, vap);
+	vap->va_nlink = dent->nlink;		/* new: 1 unless linked */
 	rw_exit(&dent->lk);
 	gefs_epochend(fs);
 	return 0;
@@ -1188,7 +1418,9 @@ gefs_setattr(void *v)
 	Msg m;
 	Xdir n;
 	Tree *t;
+	Amsg *am;
 
+	am = NULL;
 //	*ao = nil;
 	err = 0;
 	de = vp->v_data;
@@ -1228,17 +1460,15 @@ gefs_setattr(void *v)
 		}
 		if(vap->va_size != de->d.length){
 			if(vap->va_size < de->d.length){
-// FIXME: need to send the trunc msg
-//				*ao = emalloc(sizeof(Amsg), 1);
-				de->trunc = 1;
-//				atomic_add_int_nv(&de->ref, 1);
-//				atomic_add_int_nv(&f->mnt->ref, 1);
-//				(*ao)->op = AOclear;
-//				(*ao)->mnt = f->mnt;
-//				(*ao)->qpath = f->qpath;
-//				(*ao)->off = d.length;
-//				(*ao)->end = f->dent->length;
-//				(*ao)->dent = de;
+				am = emalloc(sizeof(Amsg), 1);
+				atomic_add_int_nv(&de->ref, 1);
+				atomic_add_int_nv(&mnt->ref, 1);
+				am->op = AOclear;
+				am->mnt = mnt;
+				am->qpath = de->d.qid.path;
+				am->off = roundup(vap->va_size, Blksz);	/* first whole block past new EOF */
+				am->end = de->d.length;			/* old length: read before it's overwritten below */
+				am->dent = de;
 			}
 			de->d.length = vap->va_size;
 			n.length = vap->va_size;
@@ -1343,26 +1573,29 @@ gefs_setattr(void *v)
 	}
 	opbuf[0] = op;
 	m.op = Owstat;
-	m.p.k = de->k;
+	m.p.k = de->mk;		/* metadata key: == k unless hard-linked */
 	m.p.v.v = opbuf;
 	m.p.v.nv = p - opbuf;
 	if ((err = gefs_upsert(mnt, &m, 1)) != 0)
 		goto Error;
 
 	de->d = n;
-
+	if(am != NULL)
+		de->trunc = 1;		/* sweep clears it and wakes the waiters */
 //Noupdate:
 	err = 0;
 Error:
-//	if(err != 0 && *ao != NULL){
-//		freemsg(*ao);
-//		*ao = NULL;
-//	}
+	if(err != 0 && am != NULL){
+		gefs_freeamsg(am);
+		am = NULL;
+	}
 	free(strs, M_TEMP, 65536);
 	free(opbuf, M_TEMP, Kvmax);
 	rw_exit(&de->lk);
 	rw_exit(&fs->mutlk);
 	gefs_epochclean(fs);
+	if(am != NULL)
+		gefs_chsend(fs->admchan, am);
 	return err;
 }
 
@@ -1374,8 +1607,10 @@ gefs_rename(void *v)
 	struct vnode *fvp = ap->a_fvp;
 	struct vnode *tdvp = ap->a_tdvp;
 	struct vnode *tvp = ap->a_tvp;
-//	struct componentname *fn = ap->a_fcnp;
+	struct componentname *fn = ap->a_fcnp;
 	struct componentname *tn = ap->a_tcnp;
+	char fkbuf[Maxent], tkbuf[Maxent], hkbuf[9], hvbuf[8];
+	Key fk, tk;	/* source and target name keys (not de->k: links share the Dent) */
 	char *nbuf, *rnbuf, *upbuf;
 	int error;
 	Amsg *am;
@@ -1393,26 +1628,76 @@ gefs_rename(void *v)
 	tpde = tdvp->v_data;
 	mnt = fvp->v_mount->mnt_data;
 	fs = mnt->fs;
+	tde = NULL;
+
+	/*
+	 * Both names are links to the same file: POSIX says rename
+	 * does nothing. The VFS's fvp == tvp check misses this because
+	 * gefs gives every lookup its own vnode; they share the Dent.
+	 */
+	if(tvp != NULL && tvp->v_data == fvp->v_data){
+		if(tdvp == tvp)
+			vrele(tdvp);
+		else
+			vput(tdvp);
+		vput(tvp);
+		vrele(fdvp);
+		vrele(fvp);
+		return 0;
+	}
+	dkey(&fk, ((Dent*)fdvp->v_data)->d.qid.path,
+	    fn->cn_nameptr, fn->cn_namelen, fkbuf, sizeof(fkbuf));
+	dkey(&tk, tpde->d.qid.path, tn->cn_nameptr, tn->cn_namelen,
+	    tkbuf, sizeof(tkbuf));
+
+	/* taken before the target block so tde->nlink is read under the lock */
+	rw_enter(&fs->mutlk, RW_WRITE);
+
 	if(tvp != NULL){
 		tde = tvp->v_data;
 		mb[nm].op = Odelete;
-		mb[nm].p.k = tde->k;
+		mb[nm].p.k = tk;
 		mb[nm].p.v.v = nil;
 		mb[nm].p.v.nv = 0;
 		nm++;
 
-		am = emalloc(sizeof(Amsg), 1);
-		atomic_add_int_nv(&mnt->ref, 1);
-		atomic_add_int_nv(&tde->ref, 1);
-		am->op = AOclear;
-		am->mnt = mnt;
-		am->qpath = tde->d.qid.path;
-		am->off = 0;
-		am->end = tde->d.length;
-		am->dent = tde;
+		hkbuf[0] = Khref;
+		PACK64(hkbuf+1, tde->d.qid.path);
+		if((tde->d.flag & GEFS_FREFCNT) && tde->nlink > 1){
+			/* target has other names: drop one reference, keep the data */
+			PACK64(hvbuf, tde->nlink - 1);
+			mb[nm].op = Oinsert;
+			mb[nm].p.k.k = hkbuf;
+			mb[nm].p.k.nk = sizeof(hkbuf);
+			mb[nm].p.v.v = hvbuf;
+			mb[nm].p.v.nv = sizeof(hvbuf);
+			nm++;
+		}else{
+			if(tde->d.flag & GEFS_FREFCNT){
+				/* target's last name: drop Kino and Khref too */
+				mb[nm].op = Odelete;
+				mb[nm].p.k = tde->mk;
+				mb[nm].p.v.v = nil;
+				mb[nm].p.v.nv = 0;
+				nm++;
+				mb[nm].op = Odelete;
+				mb[nm].p.k.k = hkbuf;
+				mb[nm].p.k.nk = sizeof(hkbuf);
+				mb[nm].p.v.v = nil;
+				mb[nm].p.v.nv = 0;
+				nm++;
+			}
+			am = emalloc(sizeof(Amsg), 1);
+			atomic_add_int_nv(&mnt->ref, 1);
+			am->op = AOclear;
+			am->mnt = mnt;
+			am->qpath = tde->d.qid.path;
+			am->off = 0;
+			am->end = tde->d.length;
+			am->dent = nil;	/* was tde: sweep's trunc-- would leave it at -1 */
+		}
 	}
 
-	rw_enter(&fs->mutlk, RW_WRITE);
 	rw_enter(&de->lk, RW_WRITE);
 
 	nbuf = malloc(tn->cn_namelen+1, M_TEMP, M_WAITOK);
@@ -1423,7 +1708,7 @@ gefs_rename(void *v)
 	n.name = nbuf;
 
 	mb[nm].op = Oclobber;
-	mb[nm].p.k = de->k;
+	mb[nm].p.k = fk;
 	mb[nm].p.v.v = nil;
 	mb[nm].p.v.nv = 0;
 	nm++;
@@ -1442,6 +1727,7 @@ gefs_rename(void *v)
 		mb[nm].p.v.nv = mb[nm-1].p.k.nk;
 		nm++;
 	}
+
 //	gefs_touch(f->dir, &mb[nm++]);
 	assert(nm < nelem(mb));
 	error = gefs_upsert(mnt, mb, nm);
@@ -1449,6 +1735,10 @@ gefs_rename(void *v)
 		gefs_cpkey(&de->k, &k, de->buf, sizeof(de->buf));
 		de->d.name = de->buf + 11;
 		de->up = tpde->d.qid.path;
+		if(!(de->d.flag & GEFS_FREFCNT))
+			de->mk = de->k;
+		if(tde != NULL && (tde->d.flag & GEFS_FREFCNT) && tde->nlink > 1)
+			tde->nlink--;
 	}
 	rw_exit(&de->lk);
 	rw_exit(&fs->mutlk);
@@ -1701,7 +1991,8 @@ const struct vops gefs_vops = {
 	.vop_revoke	= vop_generic_revoke,
 	.vop_fsync	= gefs_fsync,
 	.vop_remove	= gefs_remove,
-	.vop_link	= (void *)eopnotsupp,
+	//.vop_link	= (void *)eopnotsupp,
+	.vop_link = gefs_link,
 	.vop_rename	= gefs_rename,
 	.vop_mkdir	= gefs_mkdir,
 	.vop_rmdir	= gefs_rmdir,

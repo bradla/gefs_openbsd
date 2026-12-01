@@ -332,6 +332,11 @@ printf("init new fs\n");
 		goto error;
 	}
 	mp->mnt_data = mnt;
+	
+	mp->mnt_flag |= MNT_LOCAL;
+	mp->mnt_stat.f_iosize = Blksz;
+	strlcpy(mp->mnt_stat.f_mntonname, path, sizeof(mp->mnt_stat.f_mntonname));
+	strlcpy(mp->mnt_stat.f_mntfromname, fspec, sizeof(mp->mnt_stat.f_mntfromname));
 
 	return 0;
 
@@ -359,6 +364,7 @@ gefs_unmount(struct mount *mp, int mntflags, struct proc *p)
 	int err;
 
 	printf("gefs_unmount\n");
+	printf("gefs: freeb %d killb %d leak %d\n", gefs_nfreeb, gefs_nkillb, gefs_nleak);
 	if (mntflags & MNT_FORCE)
 		flags |= FORCECLOSE;
 	mnt = mp->mnt_data;

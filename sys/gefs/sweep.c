@@ -530,6 +530,7 @@ Syncout:
 				goto Next;
 			}
 			tracem("bgclear");
+			gefs_nfreeb = gefs_nkillb = gefs_nleak = 0;	/* debug: at start */
 			fs->snap.dirty = 1;
 			nm = 0;
 			for(off = am->off; off < am->end; off += Blksz){
@@ -560,6 +561,10 @@ Syncout:
 				wakeup(&am->dent->truncrz);
 				rw_exit(&fs->mutlk);
 			}
+			gefs_nfreeb = gefs_nkillb = gefs_nleak = 0;	/* at start */
+
+			printf("gefs clear %llx [%lld,%lld): freeb %d killb %d leak %d\n",
+			    am->qpath, am->off, am->end, gefs_nfreeb, gefs_nkillb, gefs_nleak);
 			break;
 		}
 Next:

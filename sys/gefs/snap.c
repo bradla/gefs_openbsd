@@ -11,6 +11,8 @@
 #include "dat.h"
 #include "fns.h"
 
+int gefs_nleak;
+
 int
 gefs_dlflush(Gefs *fs, Dlist *dl)
 {
@@ -685,8 +687,12 @@ gefs_killblk(Gefs *fs, Tree *t, Bptr bp)
 		dl = &fs->snapdl;
 	else if(bp.gen > t->base)
 		dl = gefs_getdl(fs, t->memgen, bp.gen);
-	else
+	else{
+		gefs_nleak++;					/* debug */
 		return 0;
+	}
+	//else
+	//	return 0;
 	if(!dl->dirty || Logspc - dl->logsz < Logslop){
 		b = gefs_newblk(fs, &fs->snap, Tdlist);
 		if(dl->tl.addr == -1)

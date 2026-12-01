@@ -137,6 +137,7 @@ char*	retag2kv(vlong, vlong, int, int, Kvp*, char*, int);
 void	tree2kv(Tree*, Kvp*, char*, int);
 
 void	kv2dir(Kvp*, Xdir*);
+void	unpackdval(char*, int, Xdir*);
 void	kv2dlist(Kvp*, Dlist*);
 void	kv2link(Kvp*, vlong*, vlong*);
 void	kv2qid(Kvp*, Qid*);
@@ -147,6 +148,7 @@ char*	packarena(char*, int, Arena*);
 char*	packbp(char*, int, Bptr*);
 char*	packdkey(char*, int, vlong, char*, int);
 char*	packdval(char*, int, Xdir*);
+char*   packino(char *, int, vlong);
 char*	packlbl(char*, int, char*);
 char*	packsnap(char*, int, vlong);
 char*	packsuper(char*, int, vlong);
@@ -196,3 +198,5 @@ int	gefs_allocvp(struct mount*, struct vnode**, vlong);
 #define acasp(p, o, n)	atomic_cas_ptr(p, o, n)
 #define acasl(p, o, n)	atomic_cas_uint(p, o, n)
 #define getcallerpc(a)	((uintptr)__builtin_return_address(0))
+
+extern int gefs_nfreeb, gefs_nkillb, gefs_nleak;

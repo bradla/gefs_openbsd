@@ -375,7 +375,12 @@ statupdate(Kvp *kv, Msg *m)
 	assert(m->p.v.nv >= 1);
 	p = m->p.v.v;
 	op = *p++;
-	kv2dir(kv, &d);
+	/*
+	 * value only: the name in a Kent key is never changed here,
+	 * and a Kino key (hard-linked file's metadata) has no name.
+	 */
+	memset(&d, 0, sizeof(d));
+	unpackdval(kv->v.v, kv->v.nv, &d);
 	/* bump version */
 	d.qid.vers++;
 	if(op & Owsize){

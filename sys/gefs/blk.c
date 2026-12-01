@@ -31,6 +31,8 @@ int	gefs_blkdealloc_lk(Gefs*, Arena*, vlong);
 Blk*	gefs_initblk(Blk*, vlong, vlong, int);
 int	gefs_readblk(Gefs*, Blk*, struct buf*, Bptr, int);
 
+int gefs_nfreeb, gefs_nkillb;
+
 enum {
 	Emask,
 	Ectr,
@@ -941,10 +943,12 @@ gefs_freebp(Gefs *fs, Tree *t, Bptr bp)
 	Bfree *f;
 
 	if(t == &fs->snap || (t != nil && bp.gen < t->memgen)){
+		gefs_nkillb++;					/* debug */
 		tracex("killb", bp, getcallerpc(&t), -1);
 		gefs_killblk(fs, t, bp);
 		return;
 	}
+	gefs_nfreeb++;						/* debug */
 	tracex("freeb", bp, getcallerpc(&t), -1);
 	f = malloc(sizeof(Bfree), M_TEMP, M_WAITOK|M_ZERO);
 	f->bp = bp;
