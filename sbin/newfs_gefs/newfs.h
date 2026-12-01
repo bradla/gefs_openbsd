@@ -225,6 +225,7 @@ enum {
 	Kconf,	/* name[] => value[] */
 
 	Khref,	/* qid[8] => refs[8] 			hardlink refs */
+	Kino,
 };
 
 struct Blk {
