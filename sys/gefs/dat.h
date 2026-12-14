@@ -690,7 +690,10 @@ struct Dent {
 	/* XXX: sucks, should really be on the fd */
 	Scan	*scan;	/* in progres scan */
 	char	mkbuf[9];	/* Kino key: 1 type byte + 8-byte qid */
-	
+	struct lockf_state *lockf;	/* byte-range locks (fcntl/flock) */
+	struct rwlock	vlk;	/* protects vp */
+	struct vnode	*vp;	/* this file's vnode, or NULL (one per file) */
+
 	union {
 		char	buf[Maxent];
 		void	*auth;

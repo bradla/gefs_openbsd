@@ -28,6 +28,8 @@
 struct rwlock loadlk = RWLOCK_INITIALIZER("gefs_load");
 Gefs *loaded;
 
+int	gefs_statfs(struct mount *, struct statfs *, struct proc *);
+
 int
 gefs_rangecmp(Avl *a, Avl *b)
 {
@@ -123,9 +125,6 @@ gefs_root(struct mount *mp, struct vnode **vpp)
 	Kvp kv;
 	Key dk;
 
-	if((e = getnewvnode(VT_GEFS, mp, &gefs_vops, &vp)) != 0)
-		return e;
-
 	mnt = mp->mnt_data;
 //	if(strcmp(aname, "dump") == 0){
 //		if(uid == noneid)
@@ -134,16 +133,13 @@ gefs_root(struct mount *mp, struct vnode **vpp)
 //		filldumpdir(&d);
 //	}else{
 	{
-		if((t = gefs_opensnap(mnt->fs, mnt->name, nil)) == nil){
-			vput(vp);
+		if((t = gefs_opensnap(mnt->fs, mnt->name, nil)) == nil)
 			return ENOENT;
-		}
 		p = packdkey(dbuf, sizeof(dbuf), -1ULL, "", 0);
 		dk.k = dbuf;
 		dk.nk = p - dbuf;
 		if((e = gefs_btlookup(mnt->fs, t, &dk, &kv, kvbuf, sizeof(kvbuf))) != 0){
 			gefs_closesnap(mnt->fs, t);
-			vput(vp);
 			return e;
 		}
 		kv2dir(&kv, &d);
@@ -151,17 +147,210 @@ gefs_root(struct mount *mp, struct vnode **vpp)
 	}
 
 	de = gefs_getdent(mnt, -1, &d);
-	if(de == nil){
-		vput(vp);
+	if(de == nil)
 		return ENOMEM;
+	/* the same vnode every time, like any other file */
+	if((e = gefs_dent2vp(mp, mnt, de, &vp)) != 0)
+		return e;
+	vp->v_flag |= VROOT;
+	*vpp = vp;
+	return 0;
+}
+
+/*
+ * Snapshot mounted as / when gefs is the root file system.
+ */
+char gefs_rootsnap[64] = "main";
+
+/*
+ * Attach snapshot aname of the file system on devvp to mp, loading
+ * the file system first if no other mount has done so.
+ *
+ * On success the caller's reference to devvp is consumed: it either
+ * becomes fs->dev, or is released because the file system was
+ * already loaded through another mount.  On failure the caller
+ * still owns the reference.
+ */
+static int
+gefs_mountfs(struct mount *mp, struct vnode *devvp, const char *fspec,
+    const char *path, char *aname, struct proc *p)
+{
+	struct partinfo pi;
+	int i, err;
+	Blk *sb0, *sb1;
+	Gefs *fs;
+	Mount *mnt, *dump;
+	Arena *a;
+	vlong eb;
+
+	sb0 = sb1 = NULL;
+	dump = NULL;
+	rw_enter(&loadlk, RW_WRITE);
+	for(fs = loaded; fs != NULL; fs = fs->next)
+		if(fs->dev == devvp)
+			break;
+
+	if(fs != NULL){
+		/* already loaded by another mount: just attach the snapshot */
+		rw_exit(&loadlk);
+		if((mnt = gefs_getmount(fs, aname)) == nil)
+			return ENOENT;
+		vrele(devvp);
+		goto attach;
 	}
 
-	vp->v_type = VDIR;
-	vp->v_flag |= VROOT;
-	vp->v_data = de;
-	vn_lock(vp, LK_EXCLUSIVE | LK_RETRY);
+	fs = emalloc(sizeof(Gefs), 1);
+	if((err = VOP_OPEN(devvp, FREAD|FWRITE, FSCRED, p)) != 0){
+		free(fs, M_TEMP, sizeof(Gefs));
+		rw_exit(&loadlk);
+		return err;
+	}
+	if((err = VOP_IOCTL(devvp, DIOCGPART, (caddr_t)&pi, FREAD, NOCRED, p)) != 0){
+		free(fs, M_TEMP, sizeof(Gefs));
+		goto error1;
+	}
+	eb = DL_GETPSIZE(pi.part) * pi.disklab->d_secsize;
+	eb = eb - (eb%Blksz) - Blksz;
+
+	dump = malloc(sizeof(Mount), M_TEMP, M_WAITOK|M_ZERO);
+	rw_init(&dump->lk, IPL_NONE);
+	rw_init(&dump->dtablk, IPL_NONE);
+
+	fs->dev = devvp;
+
+	rw_init(&fs->bpinlk, IPL_NONE);
+	rw_init(&fs->synclk, IPL_NONE);
+	rw_init(&fs->mountlk, IPL_NONE);
+	rw_init(&fs->mutlk, IPL_NONE);
+	rw_init(&fs->bfreelk, IPL_NONE);
+	rw_init(&fs->quitlk, IPL_NONE);
+
+	fs->snapmnt = dump;
+	fs->narena = 1;
+	fs->dropdl.hd = Zb;
+	fs->dropdl.tl = Zb;
+	fs->sb0 = (Bptr){Blksz, -1, -1};
+	fs->sb1 = (Bptr){eb, -1, -1};
+	sb0 = gefs_getblk(fs, fs->sb0, GBnochk, &err);
+	sb1 = gefs_getblk(fs, fs->sb1, GBnochk, &err);
+	if(sb0 == NULL || sb1 == NULL){
+		err = EINVAL;
+		goto error2;
+	}
+	/*
+	 * To reserve room for dislabels, GEFS on OpenBSD
+	 * starts on block 1. GEFS on 9front doesn't need
+	 * to reserve this space, so it starts on block 0.
+	 * Try both so we can mount disks from both.
+	 */
+	if(memcmp(sb0->data, Version, 8) != 0){
+		gefs_dropblk(fs, sb0);
+		fs->sb0.addr -= Blksz;
+		sb0 = gefs_getblk(fs, fs->sb0, GBnochk, &err);
+		if(sb0 == NULL){
+			err = EINVAL;
+			goto error2;
+		}
+	}
+	if(memcmp(sb0->data, Version, 8) != 0 ||
+	    memcmp(sb1->data, Version, 8) != 0){
+		printf("gefs: unknown file system version %.8s %.8s\n",
+		    sb0->data, sb1->data);
+		err = EINVAL;
+		goto error2;
+	}
+	if(gefs_unpacksb(fs, sb0->data, Blksz) == -1 &&
+	    gefs_unpacksb(fs, sb1->data, Blksz) == -1){
+		printf("gefs: both superblocks failed to load\n");
+		err = EINVAL;
+		goto error2;
+	}
+
+	snprintf(dump->name, sizeof(dump->name), "dump");
+	dump->ref = 1;
+	dump->gen = -1;
+	dump->root = &fs->snap;
+
+	fs->arenas = emalloc(fs->narena * sizeof(Arena), 1);
+	for(i = 0; i < fs->narena; i++){
+		a = &fs->arenas[i];
+		if(gefs_loadarena(fs, a, fs->arenabp[i]) != 0){
+			err = EIO;
+			goto error2;
+		}
+		a->reserve = a->size / 1024;
+		if(a->reserve < 512*KiB)
+			a->reserve = 512*KiB;
+		if(a->reserve > 8*MiB)
+			a->reserve = 8*MiB;
+	}
+	for(i = 0; i < fs->narena; i++){
+		a = &fs->arenas[i];
+		gefs_loadlog(fs, a, a->loghd);
+	}
+	fs->dlcmax = 128;
+	fs->dlcache = malloc(fs->dlcmax*sizeof(Dlist*), M_TEMP, M_WAITOK|M_ZERO);
+	fs->admchan = gefs_mkchan(32);
+
+	/*
+	 * Look up the snapshot before starting the sweeper and
+	 * publishing fs, so a bad name can still be fully unwound.
+	 */
+	if((mnt = gefs_getmount(fs, aname)) == nil){
+		printf("gefs: no snapshot named %s\n", aname);
+		err = ENOENT;
+		goto error2;
+	}
+
+	kthread_create(gefs_sweep, fs, NULL, "gefs-sweep");
+	gefs_dropblk(fs, sb0);
+	gefs_dropblk(fs, sb1);
+	fs->next = loaded;
+	loaded = fs;
+	rw_exit(&loadlk);
+
+attach:
 	mp->mnt_data = mnt;
-	*vpp = vp;
+	mp->mnt_flag |= MNT_LOCAL;
+	mp->mnt_stat.f_iosize = Blksz;
+	strlcpy(mp->mnt_stat.f_mntonname, path, sizeof(mp->mnt_stat.f_mntonname));
+	strlcpy(mp->mnt_stat.f_mntfromname, fspec, sizeof(mp->mnt_stat.f_mntfromname));
+	return 0;
+
+error2:
+	gefs_dropblk(fs, sb0);
+	gefs_dropblk(fs, sb1);
+	free(fs->dlcache, M_TEMP, fs->dlcmax*sizeof(Dlist*));
+	free(fs->arenas, M_TEMP, fs->narena*sizeof(Arena));
+	free(dump, M_TEMP, sizeof(Mount));
+	free(fs, M_TEMP, sizeof(Gefs));
+error1:
+	VOP_CLOSE(devvp, FREAD|FWRITE, NOCRED, p);
+	rw_exit(&loadlk);
+	return err;
+}
+
+/*
+ * mount -u: the VFS layer has already set MNT_RDONLY (rw -> ro) or
+ * MNT_WANTRDWR (ro -> rw) and enforces read-only on the syscall
+ * side; we only need to flush before going read-only, and refuse
+ * read-write if gefs has dropped to read-only after an error.
+ */
+static int
+gefs_update(struct mount *mp, struct proc *p)
+{
+	Mount *mnt = mp->mnt_data;
+	Gefs *fs = mnt->fs;
+
+	if(mp->mnt_flag & MNT_RELOAD)
+		return EOPNOTSUPP;
+	if(mp->mnt_flag & MNT_WANTRDWR){
+		if(atomic_load_int(&fs->rdonly))
+			return EROFS;
+		return 0;
+	}
+	if(mp->mnt_flag & MNT_RDONLY)
+		return gefs_syncfs(fs);
 	return 0;
 }
 
@@ -174,184 +363,85 @@ gefs_mount(struct mount *mp, const char *path, void *data,
 	char fspec[MNAMELEN];
 	char fname[MNAMELEN];
 	char aname[MNAMELEN];
-	struct partinfo pi;
-	int i, err;
-	Blk *sb0, *sb1;
-	Gefs *fs;
-	Mount *mnt, *dump;
-	Arena *a;
-	vlong eb;
+	int err;
 
-	dump = NULL;
-	printf("mounting %s\n", path);
-	if (mp->mnt_flag & MNT_UPDATE) {
-		printf("no updates allowed\n");
-		return ENODEV;
-	}
+	if(mp->mnt_flag & MNT_UPDATE)
+		return gefs_update(mp, p);
 
 	if((err = copyinstr(args->fspec, fspec, sizeof(fspec), NULL)) != 0)
-		goto error;
-	printf("gefs_mount: fspec=%s, path=%s\n", fspec, path);
-	if (disk_map(fspec, fname, sizeof(fname), DM_OPENBLCK) == -1)
-		bcopy(fspec, fname, sizeof(fname));
+		return err;
 	if((err = copyinstr(args->aname, aname, sizeof(aname), NULL)) != 0)
-		goto error;
+		return err;
+	if(disk_map(fspec, fname, sizeof(fname), DM_OPENBLCK) == -1)
+		strlcpy(fname, fspec, sizeof(fname));
 	NDINIT(ndp, LOOKUP, FOLLOW, UIO_SYSSPACE, fname, p);
-	if ((err = namei(ndp)) != 0){
-		goto error;
-	}
+	if((err = namei(ndp)) != 0)
+		return err;
 	devvp = ndp->ni_vp;
-	if (devvp->v_type != VBLK) {
+	if(devvp->v_type != VBLK)
 		err = ENOTBLK;
-		goto error;
-	}
-	if (major(devvp->v_rdev) >= nblkdev) {
+	else if(major(devvp->v_rdev) >= nblkdev)
 		err = ENXIO;
-		goto error;
-	}
-	rw_enter(&loadlk, RW_WRITE);
-	for(fs = loaded; fs != NULL; fs = fs->next){
-printf("fs->dev: %p, devvp: %p\n", fs->dev, devvp);
-		if(fs->dev == devvp)
-			break;
-	}
-	if(fs == NULL){
-printf("init new fs\n");
-		if((fs = emalloc(sizeof(Gefs), 1)) == nil)
-			return ENOMEM;
-
-		if((err = VOP_OPEN(devvp, FREAD|FWRITE, FSCRED, p)) != 0)
-			goto error;
-	  	if((err = VOP_IOCTL(devvp, DIOCGPART, (caddr_t)&pi, FREAD, NOCRED, curproc)) != 0){
-			goto error1;
-		}
-		eb = DL_GETPSIZE(pi.part) * pi.disklab->d_secsize;
-		eb = eb - (eb%Blksz) - Blksz;
-	
-		if((dump = malloc(sizeof(Mount), M_TEMP, M_WAITOK|M_ZERO)) == NULL)
-			return ENOMEM;
-		rw_init(&dump->lk, IPL_NONE);
-		rw_init(&dump->dtablk, IPL_NONE);
-	
-		fs->dev = devvp;
-	
-		rw_init(&fs->bpinlk, IPL_NONE);
-		rw_init(&fs->synclk, IPL_NONE);
-		rw_init(&fs->mountlk, IPL_NONE);
-		rw_init(&fs->mutlk, IPL_NONE);
-		rw_init(&fs->bfreelk, IPL_NONE);
-		rw_init(&fs->quitlk, IPL_NONE);
-	
-		fs->snapmnt = dump;
-		fs->narena = 1;
-		fs->dropdl.hd = Zb;
-		fs->dropdl.tl = Zb;
-		fs->sb0 = (Bptr){Blksz, -1, -1};
-		fs->sb1 = (Bptr){eb, -1, -1};
-		sb0 = gefs_getblk(fs, fs->sb0, GBnochk, &err);
-		sb1 = gefs_getblk(fs, fs->sb1, GBnochk, &err);
-		if(sb0 == NULL || sb1 == NULL){
-			err = EINVAL;
-			goto error2;
-		}
-		/*
-		 * To reserve room for dislabels, GEFS on OpenBSD
-		 * starts on block 1. GEFS on 9front doesn't need
-		 * to reserve this space, so it starts on block 0.
-		 * Try both so we can mount disks from both.
-		 */
-		if(memcmp(sb0->data, Version, 8) != 0){
-			gefs_dropblk(fs, sb0);
-			fs->sb0.addr -= Blksz;
-			sb0 = gefs_getblk(fs, fs->sb0, GBnochk, &err);
-			if(sb0 == NULL){
-				err = EINVAL;
-				goto error2;
-			}
-	 	}
-		if(memcmp(sb0->data, Version, 8) != 0 ||
-		    memcmp(sb1->data, Version, 8) != 0){
-			printf("unknown file system version %.8s %.8s", sb0->data, sb1->data);
-			err = EINVAL;
-			goto error2;
-		}
-		if(gefs_unpacksb(fs, sb0->data, Blksz) == -1 &&
-		    gefs_unpacksb(fs, sb1->data, Blksz) == -1){
-			printf("both superblocks failed to load\n");
-			err = EINVAL;
-			goto error2;
-		}
-	
-		snprintf(dump->name, sizeof(dump->name), "dump");
-		dump->ref = 1;
-		dump->gen = -1;
-		dump->root = &fs->snap;
-	
-		if((fs->arenas = emalloc(fs->narena * sizeof(Arena), 1)) == nil){
-			err = ENOMEM;
-			goto error2;
-		}
-		for(i = 0; i < fs->narena; i++){
-			a = &fs->arenas[i];
-			if(gefs_loadarena(fs, a, fs->arenabp[i]) != 0){
-				err = EIO;
-				goto error2;
-			}
-			a->reserve = a->size / 1024;
-			if(a->reserve < 512*KiB)
-				a->reserve = 512*KiB;
-			if(a->reserve > 8*MiB)
-				a->reserve = 8*MiB;
-		}
-		for(i = 0; i < fs->narena; i++){
-			a = &fs->arenas[i];
-			gefs_loadlog(fs, a, a->loghd);
-		}
-		fs->dlcmax = 128;
-		fs->dlcache = malloc(fs->dlcmax*sizeof(Dlist*), M_TEMP, M_WAITOK|M_ZERO);
-		fs->admchan = gefs_mkchan(32);
-	
-		kthread_create(gefs_sweep, fs, NULL, "gefs-sweep");
-	
-		mp->mnt_flag |= MNT_LOCAL;
-		mp->mnt_stat.f_iosize = Blksz;
-		strlcpy(mp->mnt_stat.f_mntonname, path,
-		    sizeof(mp->mnt_stat.f_mntonname));
-		strlcpy(mp->mnt_stat.f_mntfromname, fspec,
-		    sizeof(mp->mnt_stat.f_mntfromname));
-		gefs_dropblk(fs, sb0);
-		gefs_dropblk(fs, sb1);
-
-		fs->next = loaded;
-		loaded = fs;
-	}
-	rw_exit(&loadlk);
-
-	if((mnt = gefs_getmount(fs, aname)) == nil){
-		err = ENOENT;
-		goto error;
-	}
-	mp->mnt_data = mnt;
-	
-	mp->mnt_flag |= MNT_LOCAL;
-	mp->mnt_stat.f_iosize = Blksz;
-	strlcpy(mp->mnt_stat.f_mntonname, path, sizeof(mp->mnt_stat.f_mntonname));
-	strlcpy(mp->mnt_stat.f_mntfromname, fspec, sizeof(mp->mnt_stat.f_mntfromname));
-
-	return 0;
-
-error2:
-	gefs_dropblk(fs, sb0);
-	gefs_dropblk(fs, sb1);
-	free(fs->dlcache, M_TEMP, fs->dlcmax*sizeof(Dlist*));
-	free(fs->arenas, M_TEMP, fs->narena*sizeof(Arena));
-	free(dump, M_TEMP, sizeof(Mount));
-	free(fs, M_TEMP, sizeof(Gefs));
-error1:
-	VOP_CLOSE(devvp, FREAD, NOCRED, curproc);
-	rw_exit(&loadlk);
-error:
+	else
+		err = gefs_mountfs(mp, devvp, fspec, path, aname, p);
+	if(err != 0)
+		vrele(devvp);
 	return err;
+}
+
+/*
+ * Mount the root file system; called from dk_mountroot() when the
+ * root partition's disklabel type is FS_GEFS.
+ */
+int
+gefs_mountroot(void)
+{
+	struct proc *p = curproc;
+	struct mount *mp;
+	struct vnode *rvp;
+	struct vattr va;
+	time_t base = 0;
+	int err;
+
+	swapdev_vp = NULL;
+	if((err = bdevvp(swapdev, &swapdev_vp)) ||
+	    (err = bdevvp(rootdev, &rootvp))){
+		printf("gefs_mountroot: can't setup bdevvp's\n");
+		if(swapdev_vp)
+			vrele(swapdev_vp);
+		return err;
+	}
+	if((err = vfs_rootmountalloc(MOUNT_GEFS, "root_device", &mp)) != 0){
+		vrele(swapdev_vp);
+		vrele(rootvp);
+		return err;
+	}
+	if((err = gefs_mountfs(mp, rootvp, "root_device", "/",
+	    gefs_rootsnap, p)) != 0){
+		printf("gefs_mountroot: can't mount snapshot %s: error %d\n",
+		    gefs_rootsnap, err);
+		vfs_unbusy(mp);
+		vfs_mount_free(mp);
+		vrele(swapdev_vp);
+		vrele(rootvp);
+		return err;
+	}
+
+	TAILQ_INSERT_TAIL(&mountlist, mp, mnt_list);
+	(void)gefs_statfs(mp, &mp->mnt_stat, p);
+	/*
+	 * gefs keeps no last-mount time; give inittodr the root
+	 * directory's mtime as a sanity base for the RTC (0 makes
+	 * it print "preposterous time in file system").
+	 */
+	if(VFS_ROOT(mp, &rvp) == 0){
+		if(VOP_GETATTR(rvp, &va, p->p_ucred, p) == 0)
+			base = va.va_mtime.tv_sec;
+		vput(rvp);
+	}
+	vfs_unbusy(mp);
+	inittodr(base);
+	return 0;
 }
 
 int
@@ -363,8 +453,6 @@ gefs_unmount(struct mount *mp, int mntflags, struct proc *p)
 	int flags = 0;
 	int err;
 
-	printf("gefs_unmount\n");
-	printf("gefs: freeb %d killb %d leak %d\n", gefs_nfreeb, gefs_nkillb, gefs_nleak);
 	if (mntflags & MNT_FORCE)
 		flags |= FORCECLOSE;
 	mnt = mp->mnt_data;

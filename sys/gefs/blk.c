@@ -542,7 +542,7 @@ gefs_compresslog(Gefs *fs, Arena *a)
 	 * splitting or inserting new ones.
 	 */
 	nblks = (sz+Logspc)/(Logspc - Logslop) + 16*nr/(Logspc-Logslop) + 1;
-	if((blks = malloc(nblks*sizeof(vlong), M_TEMP, M_ZERO)) == nil)
+	if((blks = malloc(nblks*sizeof(vlong), M_TEMP, M_WAITOK|M_ZERO)) == nil)
 		return ENOMEM;
 	for(i = 0; i < nblks; i++){
 		blks[i] = gefs_blkalloc_lk(fs, a, 1);

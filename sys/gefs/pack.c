@@ -208,17 +208,17 @@ dir2statbuf(Xdir *d, struct vattr *va)
 	va->va_rdev = 0;
 	if (d->flag & GEFS_FSYMLINK){
 		va->va_type = VLNK;
-		va->va_mode = S_IFLNK | (d->mode & 0777);
+		va->va_mode = S_IFLNK | (d->mode & ALLPERMS);
 	}else if (d->flag & GEFS_FDEVNOD) {
 		va->va_type = gefs_d2v(d->devt);
 		va->va_rdev = d->rdev;
-		va->va_mode = gefs_d2m(d->devt) | (d->mode & 0777);
+		va->va_mode = gefs_d2m(d->devt) | (d->mode & ALLPERMS);
 	}else if (d->qid.type & GEFS_QTDIR){
 		va->va_type = VDIR;
-		va->va_mode = S_IFDIR | (d->mode & 0777);
+		va->va_mode = S_IFDIR | (d->mode & ALLPERMS);
 	}else{
 		va->va_type = VREG;
-		va->va_mode = (d->mode & 0777);
+		va->va_mode = (d->mode & ALLPERMS);
 	}
 	va->va_uid = d->uid;
 	va->va_gid = d->gid;

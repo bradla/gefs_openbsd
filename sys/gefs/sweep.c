@@ -109,10 +109,14 @@ gefs_syncfs(Gefs *fs)
 		gefs_logbarrier(fs, a, agetv(&fs->qgen));
 		gefs_flushlog(fs, a);
 
-		if ((h0[i] = gefs_getblk(fs, a->h0, 0, &err)) == NULL)
+		if ((h0[i] = gefs_getblk(fs, a->h0, 0, &err)) == NULL){
+			rw_exit(&a->lk);	/* Error only drops mutlk */
 			goto Error;
-		if ((h1[i] = gefs_getblk(fs, a->h1, 0, &err)) == NULL)
+		}
+		if ((h1[i] = gefs_getblk(fs, a->h1, 0, &err)) == NULL){
+			rw_exit(&a->lk);
 			goto Error;
+		}
 		packarena(h0[i]->data, Blksz, a);
 		packarena(h1[i]->data, Blksz, a);
 		gefs_finalize(h0[i]);
@@ -192,7 +196,9 @@ gefs_syncfs(Gefs *fs)
 //	poperror();
 	return 0;
 Error:
+	/* every goto Error happens with both held (cf. 9front's waserror) */
 	rw_exit(&fs->mutlk);
+	rw_exit(&fs->synclk);
 	return err;
 }
 
@@ -562,9 +568,6 @@ Syncout:
 				rw_exit(&fs->mutlk);
 			}
 			gefs_nfreeb = gefs_nkillb = gefs_nleak = 0;	/* at start */
-
-			printf("gefs clear %llx [%lld,%lld): freeb %d killb %d leak %d\n",
-			    am->qpath, am->off, am->end, gefs_nfreeb, gefs_nkillb, gefs_nleak);
 			break;
 		}
 Next:

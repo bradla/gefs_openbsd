@@ -10,6 +10,9 @@
 #include <sys/malloc.h>
 #include <sys/pool.h>
 #include <sys/specdev.h>
+#include <sys/stat.h>
+#include <sys/fcntl.h>
+#include <sys/lockf.h>
 #include <miscfs/fifofs/fifo.h>
 
 #include "u.h"
@@ -127,6 +130,7 @@ gefs_getdent(Mount *mnt, vlong pqid, Xdir *d)
 	de->d.name = de->buf + 11;
 	de->next = mnt->dtab[h];
 	rw_init(&de->lk, IPL_NONE);
+	rw_init(&de->vlk, "gefsvp");
 	mnt->dtab[h] = de;
 Out:
 	rw_exit(&mnt->dtablk);
@@ -156,6 +160,7 @@ gefs_clunkdent(Mount *mnt, Dent *de)
 		pe = &e->next;
 	}
 	rw_exit(&mnt->dtablk);
+	lf_purgelocks(&de->lockf);
 	free(de->scan, M_TEMP, sizeof(Scan));
 	free(de, M_TEMP, sizeof(Dent));
 }
@@ -303,11 +308,71 @@ gefs_loadino(Gefs *fs, Tree *t, Dent *de)
 int
 gefs_vget(struct mount *mp, ino_t ino, struct vnode **vpp)
 {
-	int e;
+	/*
+	 * Not supported: gefs finds files by name, not by number, and
+	 * a vnode with no Dent behind it would crash its first user.
+	 * Internally, vnodes come from gefs_dent2vp().
+	 */
+	*vpp = NULL;
+	return EOPNOTSUPP;
+}
 
-	if ((e = getnewvnode(VT_GEFS, mp, &gefs_vops, vpp)) != 0) 
-		*vpp = NULL;
-	return e;
+/*
+ * Return de's vnode, referenced and locked, creating it on first
+ * use.  Each file must have exactly one vnode at a time: unveil,
+ * the name cache, UVM and rename all compare vnode pointers.
+ *
+ * Consumes the caller's reference on de, whatever the outcome:
+ * a vnode holds exactly one, which gefs_reclaim() drops.
+ * (Same scheme as tmpfs_vnode_get.)
+ */
+int
+gefs_dent2vp(struct mount *mp, Mount *mnt, Dent *de, struct vnode **vpp)
+{
+	struct vnode *vp;
+	int err;
+
+	*vpp = NULL;
+	rw_enter(&de->vlk, RW_WRITE);
+	while((vp = de->vp) != NULL){
+		rw_exit(&de->vlk);
+		err = vget(vp, LK_EXCLUSIVE);
+		if(err == 0 && vp->v_data == de){
+			gefs_clunkdent(mnt, de);	/* vp already holds one */
+			*vpp = vp;
+			return 0;
+		}
+		if(err == 0)
+			vput(vp);	/* recycled for another file meanwhile */
+		else if(err != ENOENT){
+			gefs_clunkdent(mnt, de);
+			return err;
+		}
+		/* being reclaimed: gefs_reclaim() clears de->vp; look again */
+		rw_enter(&de->vlk, RW_WRITE);
+	}
+
+	if((err = getnewvnode(VT_GEFS, mp, &gefs_vops, &vp)) != 0){
+		rw_exit(&de->vlk);
+		gefs_clunkdent(mnt, de);
+		return err;
+	}
+	vp->v_data = de;
+	if(de->d.qid.type & GEFS_QTDIR)
+		vp->v_type = VDIR;
+	else if(de->d.flag & GEFS_FSYMLINK)
+		vp->v_type = VLNK;
+	else if(de->d.flag & GEFS_FDEVNOD)
+		gefs_devinit(&vp, de);	/* may switch to an existing alias */
+	else
+		vp->v_type = VREG;
+	if(de->up == -1)
+		vp->v_flag |= VROOT;
+	de->vp = vp;
+	vn_lock(vp, LK_EXCLUSIVE | LK_RETRY);
+	rw_exit(&de->vlk);
+	*vpp = vp;
+	return 0;
 }
 
 void
@@ -360,6 +425,8 @@ gefs_lookup(void *v)
 {
 	char kbuf[Maxent], kvbuf[Kvmax], *name;
 	struct vop_lookup_args *ap = v;
+	ulong dmode;
+	int duid;
 	struct vnode *dvp = ap->a_dvp;
 	struct vnode **vpp = ap->a_vpp;
 	struct componentname *cnp = ap->a_cnp;
@@ -385,12 +452,17 @@ gefs_lookup(void *v)
 	qpath = dent->d.qid.path;
 	d = dent->d;
 	rw_exit(&dent->lk);
+	dmode = d.mode;
+	duid = d.uid;
 	name = cnp->cn_nameptr;
 	nname = cnp->cn_namelen;
 	if(nname > Maxname){
 		err = ENAMETOOLONG;
 		goto Out;
 	}
+	/* need search permission on the directory (as ufs_lookup) */
+	if((err = VOP_ACCESS(dvp, VEXEC, cnp->cn_cred, curproc)) != 0)
+		goto Out;
 	if((err = cache_lookup(dvp, vpp, cnp)) != -1)
 		goto Out;
 
@@ -438,6 +510,23 @@ gefs_lookup(void *v)
 		goto Out;
 	}
 	kv2dir(&kv, &d);
+	/*
+	 * Removing or renaming over an existing entry needs write
+	 * permission on the directory; in a sticky directory (/tmp)
+	 * only the file's owner, the directory's owner or root may.
+	 * Rename's source is looked up as DELETE, its target as RENAME.
+	 */
+	if((cnp->cn_nameiop == DELETE || cnp->cn_nameiop == RENAME) &&
+	    (cnp->cn_flags & ISLASTCN)){
+		if((err = VOP_ACCESS(dvp, VWRITE, cnp->cn_cred, curproc)) != 0)
+			goto Out;
+		if((dmode & S_ISTXT) && cnp->cn_cred->cr_uid != 0 &&
+		    cnp->cn_cred->cr_uid != duid &&
+		    cnp->cn_cred->cr_uid != d.uid){
+			err = EPERM;
+			goto Out;
+		}
+	}
 	if((dent = gefs_getdent(mnt, qpath, &d)) == NULL) {
 		err = ENOENT;
 		goto Out;
@@ -453,20 +542,8 @@ gefs_lookup(void *v)
 		gefs_clunkdent(mnt, dent);
 		goto Out;
 	}
-	if((err = VFS_VGET(dvp->v_mount, d.qid.path, vpp)) != 0){	/* restored */
-		gefs_clunkdent(mnt, dent);
-		*vpp = nil;
-		goto Out;
-	}
-	(*vpp)->v_data = dent;
-	if(dent->d.qid.type & GEFS_QTDIR)
-		(*vpp)->v_type = VDIR;
-	else if(dent->d.flag & GEFS_FSYMLINK)
-		(*vpp)->v_type = VLNK;
-	else if(dent->d.flag & GEFS_FDEVNOD)
-		gefs_devinit(vpp, dent);
-	else
-		(*vpp)->v_type = VREG;
+	if((err = gefs_dent2vp(dvp->v_mount, mnt, dent, vpp)) != 0)
+		goto Out;	/* dent2vp dropped our reference */
 	if(!(cnp->cn_flags&LOCKPARENT)||!(cnp->cn_flags&ISLASTCN))
 		VOP_UNLOCK(dvp);
 	/*
@@ -632,7 +709,7 @@ gefs_create1(struct vnode *dvp, struct vnode **vpp,
 	Msg mb[3];
 	Xdir d;
 
-	perm = vap->va_mode & 0777;
+	perm = gefs_va2mode(vap->va_mode);
 	if(vap->va_type == VDIR || (qtype & GEFS_QTDIR))
 		perm |= GEFS_DMDIR;
 
@@ -679,6 +756,9 @@ gefs_create1(struct vnode *dvp, struct vnode **vpp,
 	d.length = len;
 	d.uid = cnp->cn_cred->cr_uid;
 	d.gid = dgid;
+	if((d.mode & S_ISGID) && !groupmember(d.gid, cnp->cn_cred) &&
+	    suser_ucred(cnp->cn_cred) != 0)
+		d.mode &= ~S_ISGID;
 	d.muid = d.uid;
 	d.devt = devt;
 	d.rdev = rdev;
@@ -702,14 +782,13 @@ gefs_create1(struct vnode *dvp, struct vnode **vpp,
 	if ((err = gefs_upsert(mnt, mb, nm)) != 0)
 		goto ecreate;
 
-	if((err = VFS_VGET(dvp->v_mount, d.qid.path, vpp)) != 0){
-		*vpp = nil;
-		goto ecreate;
-	}
+	*vpp = NULL;
 	if ((de = gefs_getdent(mnt, pde->d.qid.path, &d)) == NULL) {
 		err = ENOENT;
 		goto ecreate;
 	}
+	if((err = gefs_dent2vp(dvp->v_mount, mnt, de, vpp)) != 0)
+		goto ecreate;
 //	n = gefs_dupfid(f);
 //	n->pqpath = f->qpath;
 //	n->qpath = d.qid.path;
@@ -720,15 +799,6 @@ gefs_create1(struct vnode *dvp, struct vnode **vpp,
 
 	if((cnp->cn_flags & SAVESTART) == 0)
 		pool_put(&namei_pool, cnp->cn_pnbuf);
-	(*vpp)->v_data = de;
-	if(de->d.qid.type & GEFS_QTDIR)
-		(*vpp)->v_type = VDIR;
-	else if(de->d.flag & GEFS_FSYMLINK)
-		(*vpp)->v_type = VLNK;
-	else if(de->d.flag & GEFS_FDEVNOD)
-		(*vpp)->v_type = gefs_d2v(de->d.devt);
-	else
-		(*vpp)->v_type = VREG;
 //	rw_exit(&f->lk);
 	return 0;
 
@@ -1186,10 +1256,51 @@ gefs_close(void *v)
 	return 0;
 }
 
+/*
+ * Standard Unix permission check (see ufs_access).  Writes to
+ * regular files, directories and symlinks on a read-only mount
+ * fail; device nodes, fifos and sockets are still writable.
+ */
 int
 gefs_access(void *v)
 {
-	return 0;
+	struct vop_access_args *ap = v;
+	struct vnode *vp = ap->a_vp;
+	Dent *de = vp->v_data;
+	mode_t fmode;
+	uid_t uid;
+	gid_t gid;
+
+	if(ap->a_mode & VWRITE){
+		switch(vp->v_type){
+		case VDIR:
+		case VLNK:
+		case VREG:
+			if(vp->v_mount->mnt_flag & MNT_RDONLY)
+				return EROFS;
+			break;
+		default:
+			break;
+		}
+	}
+	if(vnoperm(vp))
+		return 0;
+	rw_enter(&de->lk, RW_READ);
+	fmode = de->d.mode & ALLPERMS;
+	uid = de->d.uid;
+	gid = de->d.gid;
+	rw_exit(&de->lk);
+	return vaccess(vp->v_type, fmode, uid, gid, ap->a_mode, ap->a_cred);
+}
+
+int
+gefs_advlock(void *v)
+{
+	struct vop_advlock_args *ap = v;
+	Dent *de = ap->a_vp->v_data;
+
+	return lf_advlock(&de->lockf, de->d.length, ap->a_id, ap->a_op,
+	    ap->a_fl, ap->a_flags);
 }
 
 int
@@ -1339,6 +1450,14 @@ gefs_write(void *v)
 		p += 8;
 		de->d.length = o;
 	}
+	/* a write by anyone but root drops set-id bits (as ufs) */
+	if(w > 0 && ap->a_cred != NULL && ap->a_cred->cr_uid != 0 &&
+	    (de->d.mode & (S_ISUID|S_ISGID))){
+		sbuf[0] |= Owmode;
+		de->d.mode &= ~(S_ISUID|S_ISGID);
+		PACK32(p, de->d.mode);
+		p += 4;
+	}
 	nanotime(&now);
 	sbuf[0] |= Owmtime;
 	de->d.mtime = SEC_TO_NSEC(now.tv_sec) + now.tv_nsec;
@@ -1395,10 +1514,11 @@ gefs_getattr(void *v)
 	return 0;
 }
 
+/* permission bits we store: rwx for all, plus setuid, setgid, sticky */
 int
 gefs_va2mode(int m)
 {
-	return m & 0777;
+	return m & ALLPERMS;
 }
 
 int
@@ -1412,6 +1532,8 @@ gefs_setattr(void *v)
 	char *opbuf;
 	char *p, /* *e,*/ *strs;
 	int op, err, mode;
+	uid_t nuid;
+	gid_t ngid;
 	Mount *mnt;
 	Gefs *fs;
 	Dent *de;
@@ -1477,76 +1599,101 @@ gefs_setattr(void *v)
 			p += 8;
 		}
 	}
+	/*
+	 * Ownership, mode and times follow ufs_setattr: owner or root
+	 * may change mode and times, only root may give a file away,
+	 * and the owner may only move it to a group they belong to.
+	 * New values go into n first; they are packed afterwards in
+	 * Owstat bit order (size, mode, mtime, atime, uid, gid, muid).
+	 */
+	if(vap->va_uid != (uid_t)VNOVAL || vap->va_gid != (gid_t)VNOVAL){
+		nuid = (vap->va_uid == (uid_t)VNOVAL) ? de->d.uid : vap->va_uid;
+		ngid = (vap->va_gid == (gid_t)VNOVAL) ? de->d.gid : vap->va_gid;
+		if((cred->cr_uid != de->d.uid || nuid != de->d.uid ||
+		    (ngid != de->d.gid && !groupmember(ngid, cred))) &&
+		    !vnoperm(vp) && (err = suser_ucred(cred)) != 0)
+			goto Error;
+		if(nuid != de->d.uid){
+			n.uid = nuid;
+			op |= Owuid;
+		}
+		if(ngid != de->d.gid){
+			n.gid = ngid;
+			op |= Owgid;
+		}
+		/* giving a file away drops its set-id bits unless root does it */
+		if((op & (Owuid|Owgid)) && cred->cr_uid != 0)
+			n.mode &= ~(S_ISUID|S_ISGID);
+	}
 	if(vap->va_mode != VNOVAL){
 		mode = gefs_va2mode(vap->va_mode);
-		if((mode^de->d.mode) & GEFS_DMDIR){
-			err = EPERM;
+		if(cred->cr_uid != de->d.uid && !vnoperm(vp) &&
+		    (err = suser_ucred(cred)) != 0)
 			goto Error;
+		if(cred->cr_uid != 0 && !vnoperm(vp)){
+			if(vp->v_type != VDIR && (mode & S_ISTXT)){
+				err = EFTYPE;
+				goto Error;
+			}
+			if((mode & S_ISGID) && !groupmember(n.gid, cred)){
+				err = EPERM;
+				goto Error;
+			}
 		}
-		if(mode & ~(GEFS_DMDIR|0777)){
-			err = EPERM;
-			goto Error;
-		}
-		if(mode != de->d.mode){
-			n.mode = mode;
-			n.qid.type = mode>>24;
-			op |= Owmode;
-			PACK32(p, n.mode);
-			p += 4;
-		}
+		/* va_mode has only permission bits: keep DMDIR and friends */
+		n.mode = (n.mode & ~ALLPERMS) | mode;
 	}
+	if(n.mode != de->d.mode)
+		op |= Owmode;
 	if((vap->va_vaflags & VA_UTIMES_CHANGE) ||
 	    vap->va_atime.tv_nsec != VNOVAL ||
 	    vap->va_mtime.tv_nsec != VNOVAL){
-		n.mtime = vap->va_atime.tv_sec + vap->va_atime.tv_nsec*Nsec;
-		if(n.mtime != de->d.mtime){
-			op |= Owmtime;
-			PACK64(p, n.mtime);
-			p += 8;
+		/*
+		 * Owner or root may set any time; anyone with write
+		 * permission may set them to "now" (utimes(path, NULL)).
+		 * vaccess() directly: VOP_ACCESS would take de->lk again.
+		 */
+		if(cred->cr_uid != de->d.uid && !vnoperm(vp) &&
+		    (err = suser_ucred(cred)) != 0 &&
+		    ((vap->va_vaflags & VA_UTIMES_NULL) == 0 ||
+		    (err = vaccess(vp->v_type, de->d.mode & ALLPERMS,
+		    de->d.uid, de->d.gid, VWRITE, cred)) != 0))
+			goto Error;
+		err = 0;
+		if(vap->va_mtime.tv_nsec != VNOVAL){
+			n.mtime = SEC_TO_NSEC(vap->va_mtime.tv_sec) +
+			    vap->va_mtime.tv_nsec;
+			if(n.mtime != de->d.mtime)
+				op |= Owmtime;
+		}
+		if(vap->va_atime.tv_nsec != VNOVAL){
+			n.atime = SEC_TO_NSEC(vap->va_atime.tv_sec) +
+			    vap->va_atime.tv_nsec;
+			if(n.atime != de->d.atime)
+				op |= Owatime;
 		}
 	}
-//	if(*d.uid != '\0'){
-//		if(strlen(d.uid) > Maxuname)
-//			err(Elength);
-//		rlock(&fs->userlk);
-//		u = name2user(d.uid);
-//		if(u == nil){
-//			runlock(&fs->userlk);
-//			err(Enouser);
-//		}
-//		n.uid = u->id;
-//		runlock(&fs->userlk);
-//		if(n.uid != de->uid){
-//			op |= Owuid;
-//			PACK32(p, n.uid);
-//			p += 4;
-//		}
-//	}
-//	if(*d.gid != '\0'){
-//		if(strlen(d.gid) > Maxuname)
-//			err(Elength);
-//		rlock(&fs->userlk);
-//		u = name2user(d.gid);
-//		if(u == nil){
-//			runlock(&fs->userlk);
-//			err(Enogrp);
-//		}
-//		n.gid = u->id;
-//		runlock(&fs->userlk);
-//		if(n.gid != de->gid){
-//			op |= Owgid;
-//			PACK32(p, n.gid);
-//			p += 4;
-//		}
-//	}
-//	if(*d.muid != '\0')
-//		err(Eperm);
-//	if(nulldir && rename == 0){
-//		*ao = emalloc(sizeof(Amsg), 1);
-//		(*ao)->op = AOsync;
-//		(*ao)->m = m;
-//		goto Noupdate;
-//	}
+	if(op & Owmode){
+		n.qid.type = n.mode>>24;
+		PACK32(p, n.mode);
+		p += 4;
+	}
+	if(op & Owmtime){
+		PACK64(p, n.mtime);
+		p += 8;
+	}
+	if(op & Owatime){
+		PACK64(p, n.atime);
+		p += 8;
+	}
+	if(op & Owuid){
+		PACK32(p, n.uid);
+		p += 4;
+	}
+	if(op & Owgid){
+		PACK32(p, n.gid);
+		p += 4;
+	}
 	op |= Owmuid;
 	n.muid = cred->cr_uid;
 	PACK32(p, n.muid);
@@ -1554,19 +1701,6 @@ gefs_setattr(void *v)
 
 	if(op & Owsize){
 		if(gefs_permok(vp, de->d.mode, de->d.uid, de->d.gid, GEFS_DMWRITE) == -1){
-			err = EPERM;
-			goto Error;
-		}
-	}
-	if(op & (Owmode|Owmtime)){
-		if(cred->cr_uid != de->d.uid && !groupleader(cred->cr_uid, de->d.gid)){
-			err = EPERM;
-			goto Error;
-		}
-	}
-	if(op & Owgid){
-		if(!(cred->cr_uid == de->d.uid && ingroup(cred->cr_uid, n.gid))
-		&& !(groupleader(cred->cr_uid, de->d.gid) && groupleader(cred->cr_uid, n.gid))){
 			err = EPERM;
 			goto Error;
 		}
@@ -1968,8 +2102,16 @@ gefs_reclaim(void *v)
 	Dent *dent = vp->v_data;
 	Mount *mnt = vp->v_mount->mnt_data;
 
-	gefs_clunkdent(mnt, dent);
+	/* detach from the Dent so the next lookup makes a new vnode */
+	if(dent != NULL){
+		rw_enter(&dent->vlk, RW_WRITE);
+		if(dent->vp == vp)
+			dent->vp = NULL;
+		rw_exit(&dent->vlk);
+	}
 	vp->v_data = NULL;
+	cache_purge(vp);
+	gefs_clunkdent(mnt, dent);
 	if(vp->v_op == &gefs_fifoops)
 		return fifo_reclaim(v);
 	return 0;
@@ -2009,7 +2151,7 @@ const struct vops gefs_vops = {
 	.vop_print	= NULL,
 	.vop_islocked	= nullop,
 	.vop_pathconf	= (void *)eopnotsupp,
-	.vop_advlock	= (void *)eopnotsupp,
+	.vop_advlock	= gefs_advlock,
 	.vop_bwrite	= vop_generic_bwrite,
 };
 
@@ -2018,7 +2160,14 @@ const struct vops gefs_devops = {
 	.vop_access	= gefs_access,
 	.vop_getattr	= gefs_getattr,
 	.vop_setattr	= gefs_setattr,
-	.vop_fsync	= gefs_fsync,
+	/*
+	 * Must be spec_fsync: fsync of a device node flushes the buffers
+	 * cached on the device.  Another file system mounted from a node on
+	 * gefs (/dev/sd2d on a gefs root) depends on that to order its
+	 * writes; gefs_fsync only syncs gefs and left hammer2 writing a
+	 * volume header whose metadata never reached the disk.
+	 */
+	.vop_fsync	= spec_fsync,
 	.vop_inactive	= gefs_inactive,
 	.vop_reclaim	= gefs_reclaim,
 	.vop_lock	= nullop,

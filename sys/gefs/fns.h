@@ -178,6 +178,9 @@ void	runsnap(int, void*);
 
 int	gefs_v2d(int);
 int	gefs_d2v(int);
+int	gefs_va2mode(int);
+int	gefs_dent2vp(struct mount*, Mount*, Dent*, struct vnode**);
+void	gefs_devinit(struct vnode**, Dent*);
 int	gefs_d2m(int);
 
 /* fuzzing and testing */
