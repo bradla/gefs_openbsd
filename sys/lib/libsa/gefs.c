@@ -7,58 +7,6 @@
  * (including hard links, symlinks, "." and ".."), file data, stat and
  * readdir.  Nothing is ever written.
  *
- * HOW THIS FILE WAS DERIVED
- * -------------------------
- * There is no written specification of the gefs disk format, so every
- * format detail here was taken from the kernel implementation in
- * sys/gefs (the OpenBSD port of 9front's gefs), and each function below
- * names the kernel code it mirrors in a "Source:" line.  The main
- * sources, and what was taken from each:
- *
- *   sys/gefs/dat.h	block size (Lgblk/Blksz), node header sizes
- *			(Pivhdsz, Leafhdsz), pivot buffer split (Bufspc,
- *			Pivspc), size limits (Keymax, Inlmax, Maxent),
- *			the numbering of block types (Tdat, Tpivot, Tleaf),
- *			key types (Kdat ... Kino), message ops (Oinsert ...
- *			Oincref), wstat bits (Owsize ... Owmuid), Xdir flag
- *			bits (GEFS_FSYMLINK, GEFS_FREFCNT), mode/qid bits
- *			(GEFS_DMDIR, GEFS_QTDIR) and the Version string.
- *   sys/gefs/fns.h	PACK/UNPACK macros: all integers are big-endian.
- *   sys/gefs/hash.c	gefs_metrohash64_1(), gefs_bufhash() and
- *			gefs_blkhash(): the block checksum, copied here.
- *   sys/gefs/blk.c	gefs_readblk(): node header layout per block
- *			type and the rule that a block's hash is checked
- *			against the hash in the pointer to it.
- *   sys/gefs/pack.c	gefs_unpacksb() (superblock layout and its
- *			hash), unpackbp(), unpacktree(), packdkey() and
- *			packstr() (directory keys), packdval() and
- *			unpackdval() (directory entry values), packlbl(),
- *			packsnap(), packino(), packsuper().
- *   sys/gefs/tree.c	getval(), getmsg(), gefs_keycmp(), blksearch(),
- *			bufsearch(), gefs_btlookup(), apply() and
- *			statupdate(): the lookup algorithm, including how
- *			pending messages in pivots are applied.
- *   sys/gefs/snap.c	gefs_opensnap(), gefs_opentree(): label -> id ->
- *			tree.
- *   sys/gefs/load.c	gefs_mountfs(): superblock at block 1 (OpenBSD)
- *			or block 0 (9front); gefs_root(): the root
- *			directory is the Kent key (-1, "");
- *			gefs_rootsnap: the snapshot mounted as / is "main".
- *   sys/gefs/vnops.c	gefs_lookup() and gefs_findparent() (".." via
- *			Kup), gefs_loadino() (hard links: metadata under
- *			Kino), gefs_readb()/gefs_read1() (file data: Kdat
- *			key -> block pointer; a missing key is a hole of
- *			zeros), gefs_writestr() (a symlink's target is the
- *			file's data).
- *
- * The libsa side (entry points, device reads through dv_strategy,
- * EINVAL for "not this file system" so open() tries the next one) was
- * modelled on sys/lib/libsa/hammer2.c from the hammer2 port and on
- * sys/lib/libsa/ufs2.c; the open() fallthrough rule is in
- * sys/lib/libsa/open.c and the readdir contract in readdir.c and
- * stand/boot/cmd.c (Xls).  Heap limits for the 32-bit BIOS boot come
- * from arch/amd64/stand/Makefile.inc (HEAP_LIMIT=0xA0000).
- *
  * FORMAT SUMMARY
  * --------------
  *   - 16 KiB blocks; block addresses are byte offsets into the partition.
